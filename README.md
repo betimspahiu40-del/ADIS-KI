@@ -32,4 +32,3 @@ Die Clients benötigen das laufende Backend und ein geeignetes Ollama-Modell. De
 Dieses Repository enthält **keine** persönliche APK, Kopplungsassets, Zugriffstokens, Zertifikatschlüssel, Chats, lokale Einstellungen, Test-Screenshots oder alte lokale Git-Historie. Verbindung und Signierung werden auf dem jeweiligen Gerät bzw. im CI-Konto eingerichtet. Keine Geheimnisse einchecken.
 
 Der Quellstand wurde lokal unter Windows, Android und Linux geprüft. Die tatsächliche Ausführung in Codemagic sowie signierte Apple-Releases stehen noch aus. Die Veröffentlichung selbst startet keinen kostenpflichtigen Apple-Build.
-

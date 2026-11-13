@@ -1,0 +1,114 @@
+{
+  "name": "adis-ki-desktop",
+  "productName": "ADIS KI Desktop",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "description": "ADIS Coding Workspace for Windows with a local Rust runner and the shared ADIS backend",
+  "author": "ADIS",
+  "main": "dist/main/index.cjs",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "electron .",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests --max-warnings 0",
+    "test": "vitest run --config vitest.config.ts",
+    "test:e2e": "playwright test",
+    "runner:build": "cargo build --release --manifest-path crates/windows-tool-runner/Cargo.toml",
+    "package": "electron-builder --win nsis portable --x64"
+  },
+  "dependencies": {
+    "@codemirror/lang-css": "6.3.1",
+    "@codemirror/lang-html": "6.4.12",
+    "@codemirror/lang-java": "6.0.2",
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-json": "6.0.2",
+    "@codemirror/lang-markdown": "6.5.2",
+    "@codemirror/lang-python": "6.2.1",
+    "@codemirror/lang-rust": "6.0.2",
+    "@codemirror/lang-sql": "6.10.0",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.15",
+    "@lezer/highlight": "1.2.5",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "codemirror": "6.0.2",
+    "lucide-react": "1.69.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/node": "24.10.0",
+    "@types/react": "19.2.2",
+    "@types/react-dom": "19.2.2",
+    "@vitejs/plugin-react": "6.2.1",
+    "electron": "45.2.3",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "eslint": "10.14.0",
+    "prettier": "3.9.10",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.72.1",
+    "vite": "8.3.6",
+    "vitest": "5.1.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.1"
+  },
+  "build": {
+    "appId": "de.adis.desktop",
+    "asar": true,
+    "directories": {
+      "output": "releases"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/THIRD-PARTY-NOTICES.txt",
+        "to": "THIRD-PARTY-NOTICES.txt"
+      },
+      {
+        "from": "resources/adis.png",
+        "to": "adis.png"
+      },
+      {
+        "from": "crates/windows-tool-runner/target/release/adis-runner.exe",
+        "to": "runner/adis-runner.exe"
+      },
+      {
+        "from": "resources/plugins",
+        "to": "plugins"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "resources/adis.ico",
+      "signAndEditExecutable": true,
+      "artifactName": "ADIS-KI-Desktop-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "artifactName": "ADIS-KI-Desktop-${version}-Setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "ADIS-KI-Desktop-${version}-portable.exe"
+    },
+    "npmRebuild": false
+  }
+}

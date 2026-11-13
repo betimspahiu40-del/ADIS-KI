@@ -1,0 +1,1 @@
+{"id":"adis.computer-use","name":"ADIS Computer Use","version":"0.1.0","apiVersion":1,"publisher":"ADIS","description":"Lokale Bildschirmvorschau und freigegebene Windows-Aktionen. Startet erst nach lokaler Sitzungsfreigabe.","permissions":["screenshot.capture","ui.inspect","mouse","keyboard"],"kind":"computer-use","enabled":false}

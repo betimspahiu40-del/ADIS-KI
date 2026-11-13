@@ -1,0 +1,57 @@
+workflows:
+  apple-preview:
+    name: Apple compile checks and unsigned macOS packages
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      flutter: 3.50.0
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Validate common client
+        script: |
+          cd clients/flutter
+          flutter pub get
+          flutter analyze
+          flutter test
+      - name: Compile iOS without claiming a signed IPA
+        script: |
+          cd clients/flutter
+          flutter build ios --release --no-codesign
+      - name: Compile macOS and package app, DMG and PKG
+        script: |
+          cd clients/flutter
+          flutter build macos --release
+          bash ../../scripts/apple/package-macos.sh
+    artifacts:
+      - clients/flutter/build/ios/iphoneos/*.app
+      - clients/flutter/build/macos/Build/Products/Release/*.app
+      - clients/flutter/build/apple-packages/*
+  ios-signed:
+    name: Signed iOS IPA - requires Apple signing configuration
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      flutter: 3.50.0
+      xcode: latest
+      groups:
+        - adis_apple_signing
+    scripts:
+      - name: Validate signing credentials and fetch provisioning files
+        script: |
+          set -eu
+          : "${APP_STORE_CONNECT_ISSUER_ID:?Configure Apple signing in Codemagic}"
+          : "${APP_STORE_CONNECT_KEY_IDENTIFIER:?Configure Apple signing in Codemagic}"
+          : "${APP_STORE_CONNECT_PRIVATE_KEY:?Configure Apple signing in Codemagic}"
+          : "${CERTIFICATE_PRIVATE_KEY:?Configure signing certificate private key}"
+          keychain initialize
+          app-store-connect fetch-signing-files de.adis.adisKi --type IOS_APP_STORE --create
+          keychain add-certificates
+          xcode-project use-profiles --project clients/flutter/ios/Runner.xcodeproj
+      - name: Build signed IPA
+        script: |
+          cd clients/flutter
+          flutter pub get
+          flutter build ipa --release --export-options-plist=$HOME/export_options.plist
+    artifacts:
+      - clients/flutter/build/ios/ipa/*.ipa

@@ -1,0 +1,6 @@
+# Unified patches intentionally contain space-prefixed blank context lines.
+*.patch -whitespace
+
+*.sh text eol=lf
+
+**/gradlew text eol=lf
