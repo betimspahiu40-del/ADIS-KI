@@ -1,5 +1,5 @@
 # ADIS KI
-
+I DO THIS ON GERMAN THE TEXT ENGLISH VERSION COMMING SOON
 Privates Quellrepository für ADIS KI Desktop, den Flutter-Client und das gemeinsame Backend.
 
 | Verzeichnis | Inhalt |
