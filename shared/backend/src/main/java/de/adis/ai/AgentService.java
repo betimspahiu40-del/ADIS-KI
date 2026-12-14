@@ -23,7 +23,7 @@ public final class AgentService implements AutoCloseable {
         try{
             if(cancel.get())throw new CancellationException();update(id,j->j.put("status","running"));
             var messages=new ArrayList<Object>();messages.add(Json.obj("role","system","content",""));messages.add(Json.obj("role","user","content",task));
-            var initial=store.read(r->Settings.merge(Json.map(r.get("settings")),Json.obj()));task=ChatProfile.apply(task,Json.obj(),initial);var context=new ContextWindow(initial);
+            var initial=store.read(r->Settings.merge(Json.map(r.get("settings")),Json.obj()));task=ChatProfile.apply(task,Json.obj(),initial);LocalAdisModel.contextSettings(model,initial);var context=new ContextWindow(initial);
             for(long n=0;;n++){
                 if(cancel.get())throw new CancellationException();step(id,"model","Modellschritt "+(n+1));
                 var settings=store.read(r->Settings.merge(Json.map(r.get("settings")),Json.obj()));settings.put("agentUnbounded",true);for(String key:List.of("reasoningLevel","speedMode","fileBatchSize"))settings.put(key,initial.get(key));

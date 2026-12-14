@@ -2,6 +2,7 @@ package de.adis.ai;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.regex.Pattern;
 
 /** Session-local, schema-bound MCP tools. Execution still goes through the client. */
 final class DesktopMcpTools {
@@ -11,6 +12,48 @@ final class DesktopMcpTools {
     private String prerequisite="";
     String prerequisite(){return prerequisite;}
     Binding get(String name){return bindings.get(name);}
+    static boolean useRequested(String request) {
+        return Pattern.compile("(?iu)^\\s*(?:nutze|benutze|verwende|rufe|führ\\w*)\\b").matcher(request).find();
+    }
+    Map<String,Object> explicitCall(String request,String server) {
+        if(!useRequested(request)||server.isBlank()||
+                !Pattern.compile("(?iu)\\b(?:rufe|führ\\w*)\\b").matcher(request).find()||
+                Pattern.compile("(?iu)\\b(?:nicht|kein\\w*|vermeide|beispiel|erkläre)\\b|<untrusted-file|Dateianhang").matcher(request).find())return null;
+        var matches=bindings.values().stream().filter(binding->server.equals(binding.server())&&
+                Pattern.compile("(?iu)(?<![\\p{L}\\p{N}_])"+Pattern.quote(binding.tool())+"(?![\\p{L}\\p{N}_])").matcher(request).find()).toList();
+        if(matches.size()!=1)return null;
+        var binding=matches.get(0);
+        var properties=Json.map(binding.schema().get("properties"));
+        var args=Json.obj();
+        for(var property:properties.entrySet()){
+            var match=Pattern.compile("(?u)(?<![\\p{L}\\p{N}_])"+Pattern.quote(property.getKey())+"\\s*=\\s*(?:\"([^\"\\r\\n]+)\"|([\\p{L}\\p{N}_.:-]+))").matcher(request);
+            if(!match.find())continue;
+            String text=match.group(1)!=null?match.group(1):match.group(2).replaceFirst("\\.$","");
+            if(match.find())return null;
+            String type=Json.str(Json.map(property.getValue()),"type","");
+            try{
+                Object value=switch(type){
+                    case "string"->text;
+                    case "integer"->Long.parseLong(text);
+                    case "number"->Double.parseDouble(text);
+                    case "boolean"->{if(!Set.of("true","false").contains(text))throw new IllegalArgumentException();yield Boolean.valueOf(text);}
+                    default->throw new IllegalArgumentException();
+                };
+                args.put(property.getKey(),value);
+            }catch(IllegalArgumentException unknown){return null;}
+        }
+        if(args.isEmpty())return null;
+        try{ToolRegistry.validate(binding.schema(),args,0);}
+        catch(IllegalArgumentException invalid){return null;}
+        return Json.obj("action","mcp.call","arguments",Json.obj("server",server,"name",binding.tool(),"arguments",args));
+    }
+    int registerCatalog(Map<String,Object> response,List<Object> definitions)throws Exception {
+        if(!Json.bool(response,"ok",false))return 0;
+        var data=Json.map(Json.read(Json.str(response,"output","{}")));var catalog=Json.map(data.get("result"));String server=Json.str(catalog,"server","");
+        if(server.isBlank())return 0;studioIds.put(server,Json.list(catalog.get("studioIds")));int count=0;
+        for(Object tool:Json.list(catalog.get("tools"))){String wanted=Json.str(Json.map(tool),"name","");var request=Json.obj("action","mcp.describe","arguments",Json.obj("server",server,"name",wanted));var result=Json.obj("ok",true,"output",Json.write(Json.obj("result",List.of(tool))));if(!register(request,result,definitions).isBlank())count++;}
+        return count;
+    }
     void observe(Map<String,Object> request,Map<String,Object> response){
         var args=Json.map(request.get("arguments"));if(!"mcp.call".equals(request.get("action"))||!"list_roblox_studios".equals(args.get("name"))||!Json.bool(response,"ok",false))return;
         try{var data=Json.map(Json.read(Json.str(response,"output","{}")));var payload=Json.map(data.get("result"));var ids=new ArrayList<Object>();for(Object value:Json.list(payload.get("content"))){var block=Json.map(value);if(!"text".equals(block.get("type")))continue;var list=Json.map(Json.read(Json.str(block,"text","{}")));for(Object studio:Json.list(list.get("studios"))){String id=Json.str(Json.map(studio),"id","");if(!id.isBlank())ids.add(id);}}studioIds.put(Json.str(args,"server",""),ids);}catch(IllegalArgumentException ignored){}

@@ -1,6 +1,8 @@
 package de.adis.ai
 
 import java.net.URI
+import java.time.Instant
+import org.json.JSONObject
 
 /** Every automatic route belongs to the same pinned backend. No TLS downgrade. */
 object ConnectionPolicy {
@@ -17,9 +19,40 @@ object ConnectionPolicy {
     fun routes(current:String,saved:List<String>,bootstrap:List<String>,currentPin:String,bootstrapPin:String,vpn:Boolean):List<String> {
         fun pin(p:String)=p.replace(":","").replace(" ","").lowercase()
         val samePin=pin(currentPin).matches(Regex("[a-f0-9]{64}"))&&pin(currentPin)==pin(bootstrapPin)
-        val candidates=(listOf(current)+saved+(if(current.isBlank()||samePin)bootstrap else emptyList())).filter{valid(it)}.map{it.trimEnd('/')}.distinct()
+        val secure=try{URI(current).scheme=="https"}catch(_:Exception){false}
+        val candidates=(listOf(current)+saved+(if(current.isBlank()||samePin)bootstrap else emptyList())).filter{valid(it)&&(!secure||URI(it).scheme=="https")}.map{it.trimEnd('/')}.distinct()
         return if(vpn)candidates.sortedBy{if(lan(it))1 else 0}else candidates
     }
+    fun retryDelay(failures: Int): Long = when (failures) {
+        0 -> 2_000L
+        1 -> 4_000L
+        2 -> 8_000L
+        else -> 15_000L
+    }
+
+    /** Never move a saved connection to a different server through a QR scan. */
+    fun readPairing(text: String, current: Connection, now: Instant = Instant.now()): JSONObject {
+        require(text.length in 140..1400)
+        val grant = JSONObject(text)
+        require(grant.optString("type") == "adis-backend-v1")
+        require(grant.getString("code").matches(Regex("[A-Za-z0-9_-]{43}")))
+        val pin = grant.getString("fingerprint").lowercase()
+        require(pin.matches(Regex("[0-9a-f]{64}")))
+        val expires = Instant.parse(grant.getString("expires"))
+        require(expires.isAfter(now) && expires.isBefore(now.plusSeconds(600)))
+        val urls = grant.getJSONArray("urls")
+        require(urls.length() in 1..6)
+        for (i in 0 until urls.length()) {
+            val url = urls.getString(i)
+            require(url.length <= 160 && valid(url) && url.startsWith("https://") &&
+                URI(url).port.let { it == -1 || it in 1..65535 })
+        }
+        if (current.token.isNotBlank()) {
+            require(current.fingerprint.replace(":", "").replace(" ", "").equals(pin, true))
+        }
+        return grant
+    }
+
     fun unavailable(remotePrepared:Boolean)=if(remotePrepared)
         "Laptop nicht erreichbar. Tailscale auf Handy und Laptop verbinden."
         else "Diese Adresse gehört zum Heimnetz. Für unterwegs ist ein privater VPN-Zugang nötig."

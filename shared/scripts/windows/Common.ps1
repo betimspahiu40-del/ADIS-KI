@@ -8,17 +8,27 @@ function Get-BackendTaskName {
     return ('ADIS-KI-Backend-'+$digest)
 }
 function Find-JavaTool([string]$Tool) {
-    $cmd = Get-Command "$Tool.exe" -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME "bin\$Tool.exe"))) { return (Join-Path $env:JAVA_HOME "bin\$Tool.exe") }
+    $homes = @()
+    if ($env:JAVA_HOME) { $homes += $env:JAVA_HOME }
     $roots = @((Join-Path $env:ProgramFiles 'Eclipse Adoptium'), (Join-Path $env:ProgramFiles 'Microsoft'), (Join-Path $env:ProgramFiles 'Java'))
     foreach ($root in $roots) {
         if (Test-Path $root) {
-            $found = Get-ChildItem $root -Directory | Where-Object { $_.Name -match 'jdk-?17' } | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName "bin\$Tool.exe" } | Where-Object { Test-Path $_ } | Select-Object -First 1
-            if ($found) { return $found }
+            $homes += @(Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name -Descending | ForEach-Object {$_.FullName})
         }
     }
-    throw "JDK 17 fehlt: $Tool.exe wurde nicht gefunden. SETUP-ADIS-KI.cmd ausfuehren."
+    $cmd = Get-Command "$Tool.exe" -ErrorAction SilentlyContinue
+    if ($cmd) { $homes += Split-Path (Split-Path $cmd.Source -Parent) -Parent }
+    foreach ($candidateHome in ($homes | Select-Object -Unique)) {
+        $executable = Join-Path $candidateHome "bin\$Tool.exe"
+        $release = Join-Path $candidateHome 'release'
+        if (-not (Test-Path -LiteralPath $executable) -or -not (Test-Path -LiteralPath $release)) { continue }
+        $version = [regex]::Match((Get-Content -LiteralPath $release -Raw), 'JAVA_VERSION\s*=\s*"(\d+)(?:\.(\d+))?')
+        if (-not $version.Success) { continue }
+        $major = [int]$version.Groups[1].Value
+        if ($major -eq 1) { $major = [int]$version.Groups[2].Value }
+        if ($major -ge 17) { return $executable }
+    }
+    throw "JDK 17 oder neuer fehlt: $Tool.exe wurde nicht kompatibel gefunden. SETUP-ADIS-KI.cmd ausfuehren."
 }
 function Ask-Yes([string]$Question) { return ((Read-Host "$Question [j/N]") -match '^(j|ja|y|yes)$') }
 function Protect-Data {
@@ -38,6 +48,7 @@ function Test-Backend($Config) {
     try {
         [System.Net.ServicePointManager]::ServerCertificateValidationCallback = New-CertificateValidator $expected
         $request = [System.Net.HttpWebRequest]::Create('https://localhost:' + $Config.port + '/api/v1/health')
+        $request.Proxy = $null # Loopback stays local; the setup certificate pin still applies.
         $request.Timeout = 8000
         $request.Headers.Add('Authorization', 'Bearer ' + (Get-Content (Join-Path $DataRoot 'access.token') -Raw).Trim())
         $response = $request.GetResponse()

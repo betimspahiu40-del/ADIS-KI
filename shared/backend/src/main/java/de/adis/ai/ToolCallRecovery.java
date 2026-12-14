@@ -16,6 +16,11 @@ final class ToolCallRecovery {
         var variants=new ArrayList<Object>();for(Object d:definitions){var fn=Json.map(Json.map(d).get("function"));variants.add(Json.obj("type","object","properties",Json.obj("name",Json.obj("type","string","enum",List.of(fn.get("name"))),"arguments",fn.get("parameters")),"required",List.of("name","arguments"),"additionalProperties",false));}
         return Json.obj("type","object","properties",Json.obj("calls",Json.obj("type","array","maxItems",8,"items",Json.obj("anyOf",variants)),"content",Json.obj("type","string")),"required",List.of("calls","content"),"additionalProperties",false);
     }
+    static Map<String,Object> envelopeSchema(List<Object> definitions){
+        var names=definitions.stream().map(d->Json.map(Json.map(d).get("function")).get("name")).toList();
+        var call=Json.obj("type","object","properties",Json.obj("name",Json.obj("type","string","enum",names),"arguments",Json.obj("type","object","additionalProperties",true)),"required",List.of("name","arguments"),"additionalProperties",false);
+        return Json.obj("type","object","properties",Json.obj("calls",Json.obj("type","array","maxItems",8,"items",call),"content",Json.obj("type","string")),"required",List.of("calls","content"),"additionalProperties",false);
+    }
     static Map<String,Object> decode(String source,List<Object> definitions){
         if(source.length()>1_100_000)throw new IllegalArgumentException("Wiederhergestellte Werkzeugantwort zu groß");
         var value=Json.map(Json.read(source));ToolRegistry.validate(schema(definitions),value,0);
@@ -25,7 +30,8 @@ final class ToolCallRecovery {
             if(!call.keySet().equals(Set.of("name","arguments")))throw new IllegalArgumentException("Unbekannte Felder im Werkzeugaufruf");
             for(Object candidate:definitions){var fn=Json.map(Json.map(candidate).get("function"));if(name.equals(fn.get("name"))){definition=fn;break;}}
             if(definition==null)throw new SecurityException("Wiederhergestelltes Werkzeug ist nicht freigegeben");
-            var arguments=Json.map(call.get("arguments"));ToolRegistry.validate(Json.map(definition.get("parameters")),arguments,0);
+            try{ToolRegistry.validate(Json.map(definition.get("parameters")),call.get("arguments"),0);}catch(IllegalArgumentException error){throw new IllegalArgumentException("Werkzeug "+name+": "+error.getMessage());}
+            var arguments=Json.map(call.get("arguments"));
             validated.add(Json.obj("function",Json.obj("name",name,"arguments",arguments)));
         }
         var result=Json.obj("role","assistant","content",Json.str(value,"content",""));if(!validated.isEmpty())result.put("tool_calls",validated);return result;

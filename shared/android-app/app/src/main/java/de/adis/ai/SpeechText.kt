@@ -7,9 +7,14 @@ object SpeechText {
         val result=mutableListOf<String>();var current=""
         for(sentence in clean.split(Regex("(?<=[.!?;])\\s+|\\n+"))){
             var remaining=sentence.trim();if(remaining.isBlank())continue
-            if(current.isNotEmpty()&&current.length+remaining.length+1<=450){current+=" $remaining";continue}
+            val limit=if(result.isEmpty())240 else 450
+            if(current.isNotEmpty()&&current.length+remaining.length+1<=limit){current+=" $remaining";continue}
             if(current.isNotEmpty()){result+=current;current=""}
-            while(remaining.length>450){val space=remaining.lastIndexOf(' ',450);val end=if(space>=220)space else 450;result+=remaining.take(end);remaining=remaining.drop(end).trimStart()}
+            while(remaining.length>(if(result.isEmpty())240 else 450)){
+                val cap=if(result.isEmpty())240 else 450
+                val space=remaining.lastIndexOf(' ',cap);val end=if(space>=cap/2)space else cap
+                result+=remaining.take(end);remaining=remaining.drop(end).trimStart()
+            }
             current=remaining
         }
         if(current.isNotBlank())result+=current

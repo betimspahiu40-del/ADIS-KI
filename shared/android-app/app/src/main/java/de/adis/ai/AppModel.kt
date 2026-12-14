@@ -20,24 +20,33 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-data class Chat(val id: String, val title: String, val pinned: Boolean = false)
+data class Chat(val id: String, val title: String, val pinned: Boolean = false, val updated: String = "") {
+    companion object {
+        fun fromJson(value: JSONObject) = Chat(
+            value.getString("id"), value.optString("title", "Chat"),
+            value.optBoolean("pinned"), value.optString("updated")
+        )
+    }
+}
 data class Message(val role: String, val content: String, val model: String = "", val status: String = "completed",
     val artifacts: List<JSONObject> = emptyList(), val approvals: List<JSONObject> = emptyList(), val kind: String = "",
-    val id: String = "", val executionId: String = "", val execution: JSONObject? = null, val remembered: Int = 0, val imageFiles:List<String> = emptyList(), val mediaFrames:List<JSONObject> = emptyList(), val sources:List<JSONObject> = emptyList())
+    val id: String = "", val executionId: String = "", val execution: JSONObject? = null, val remembered: Int = 0, val imageFiles:List<String> = emptyList(), val mediaFrames:List<JSONObject> = emptyList(), val sources:List<JSONObject> = emptyList(), val generation:JSONObject?=null,
+    val workSteps:List<JSONObject> = emptyList())
 data class AppState(
     val page: String = "Chat", val connected: Boolean = false, val status: String = "Nicht verbunden",
     val chats: List<Chat> = emptyList(), val chatId: String? = null, val messages: List<Message> = emptyList(),
     val models: List<JSONObject> = emptyList(), val model: String = "", val input: String = "",
-    val streaming: Boolean = false, val partial: String = "", val editIndex: Int = -1,
-    val activity: String = "", val sandboxBusy: Boolean = false, val execution: JSONObject? = null,
-    val contextUsage:JSONObject?=null, val speedMode:String="normal",
+    val streaming: Boolean = false, val responseRecovering:Boolean=false, val partial: String = "", val editIndex: Int = -1,
+    val activity: String = "", val generationProfile:String="", val generation:JSONObject?=null, val sandboxBusy: Boolean = false, val execution: JSONObject? = null,
+    val workSteps: List<JSONObject> = emptyList(),
+    val contextUsage:JSONObject?=null, val speedMode:String="normal", val androidQaPreview:AndroidQaPreview?=null,
     val attachments: List<String> = emptyList(), val mediaFrames:List<JSONObject> = emptyList(), val preparingMedia:Boolean=false, val files: List<JSONObject> = emptyList(),
     val jobs: List<JSONObject> = emptyList(), val memory: List<JSONObject> = emptyList(),
     val schedules: List<JSONObject> = emptyList(), val tools: List<JSONObject> = emptyList(),
     val settings: JSONObject = JSONObject(), val integrations: JSONObject = JSONObject(),
     val storage: JSONObject = JSONObject(), val training: JSONObject = JSONObject(),
     val download: String = "", val notice: String? = null, val loading: Boolean = false,
-    val theme: String = "Dunkel", val accent: String = "Mint"
+    val theme: String = "Dunkel", val accent: String = "Mint", val autoIsolatedBuild:Boolean=true
 )
 
 class AppModel(application: Application) : AndroidViewModel(application) {
@@ -50,8 +59,27 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private var foreground=false
     private var lastConnectAttempt=0L
     private val connectivity=application.getSystemService(ConnectivityManager::class.java)
-    private val networkCallback=object:ConnectivityManager.NetworkCallback(){override fun onAvailable(network:Network){viewModelScope.launch{delay(800);if(foreground)connectAutomatically(true)}};override fun onLost(network:Network){viewModelScope.launch{delay(800);if(foreground)connectAutomatically(true)}}}
+    private var reconnectFailures = 0
+    private var networkChange: Job? = null
+    private fun networkChanged() {
+        viewModelScope.launch {
+            networkChange?.cancel()
+            networkChange = launch {
+                delay(550)
+                if (foreground && !state.streaming && !state.sandboxBusy && !state.preparingMedia && !state.loading) {
+                    reconnectFailures = 0
+                    lastConnectAttempt = 0
+                    if (state.connected) checkConnectionHealth() else connectAutomatically(true)
+                }
+            }
+        }
+    }
+    private val networkCallback=object:ConnectivityManager.NetworkCallback(){
+        override fun onAvailable(network:Network) = networkChanged()
+        override fun onLost(network:Network) = networkChanged()
+    }
     private val bootstrap: JSONObject? = try { JSONObject(application.assets.open("connection.json").use { String(it.readBytes(), Charsets.UTF_8) }) } catch (_: Exception) { null }
+    val connectionLocked: Boolean get() = connection.token.isNotBlank()
     val automaticPairingAvailable: Boolean get() = bootstrap != null
     val remoteAccessPrepared:Boolean get()=bootstrap?.optString("remoteAccess")=="tailscale"
     val remoteSetupPending:Boolean get()=remoteAccessPrepared&&bootstrap?.optBoolean("remoteConfigured",false)!=true
@@ -62,42 +90,49 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if(!networkRegistered)try{connectivity.registerDefaultNetworkCallback(networkCallback);networkRegistered=true}catch(_:Exception){}
         if(state.connected)viewModelScope.launch{if(!state.preparingMedia&&!state.streaming)checkConnectionHealth()}else connectAutomatically(true)
         healthJob?.cancel()
-        healthJob=viewModelScope.launch{while(true){delay(30000);if(!state.loading&&!state.streaming&&!state.sandboxBusy&&!state.preparingMedia){
+        healthJob=viewModelScope.launch{while(true){delay(if(state.connected)20_000L else ConnectionPolicy.retryDelay(reconnectFailures));if(!state.loading&&!state.streaming&&!state.sandboxBusy&&!state.preparingMedia){
             if(state.connected)checkConnectionHealth()
             else connectAutomatically(true)
         }}}
     }
     private suspend fun checkConnectionHealth(){
         val observed=api?:return
-        try{val h=observed.json("/health") as JSONObject;if(api===observed)state=state.copy(status=if(h.optBoolean("ollama"))"Backend & Ollama bereit" else "Backend bereit · Ollama offline")}
+        try{val h=observed.json("/health") as JSONObject;if(api===observed){state=state.copy(status=if(h.optBoolean("ollama"))"Backend & Ollama bereit" else "Backend bereit · Ollama offline");resumePendingResponse()}}
         catch(e:CancellationException){throw e}
-        catch(_:Exception){if(api===observed){state=state.copy(connected=false,status="Verbindung unterbrochen");connectAutomatically(true)}}
+        catch(_:Exception){if(api===observed && !state.streaming && !state.sandboxBusy && !state.loading){state=state.copy(connected=false,status="Verbindung unterbrochen");lastConnectAttempt=0;connectAutomatically(true)}}
     }
-    fun networkPause(){foreground=false;healthJob?.cancel();if(networkRegistered){try{connectivity.unregisterNetworkCallback(networkCallback)}catch(_:Exception){};networkRegistered=false}}
+    fun networkPause(){foreground=false;healthJob?.cancel();networkChange?.cancel();if(networkRegistered){try{connectivity.unregisterNetworkCallback(networkCallback)}catch(_:Exception){};networkRegistered=false}}
     private val prefs = application.getSharedPreferences("appearance", Context.MODE_PRIVATE)
-    var state by mutableStateOf(AppState(theme = prefs.getString("theme", "Dunkel") ?: "Dunkel", accent = prefs.getString("accent", "Mint") ?: "Mint")); private set
+    var state by mutableStateOf(AppState(theme = prefs.getString("theme", "Dunkel") ?: "Dunkel", accent = prefs.getString("accent", "Mint") ?: "Mint",autoIsolatedBuild=prefs.getBoolean("autoIsolatedBuild",true))); private set
+    fun automaticBuild(enabled:Boolean){prefs.edit().putBoolean("autoIsolatedBuild",enabled).apply();state=state.copy(autoIsolatedBuild=enabled)}
     private val cache = AtomicFile(File(application.filesDir, "chat-cache.json"))
     private val cachedChats = mutableMapOf<String, JSONObject>()
+    private val responsePrefs=application.getSharedPreferences("pending_response",Context.MODE_PRIVATE)
+    private var pendingResponse=PendingResponse.parse(responsePrefs.getString("value","")?:"")
+    private fun rememberResponse(p:PendingResponse){pendingResponse=p;responsePrefs.edit().putString("value",p.json().toString()).commit()}
+    private fun finishResponse(p:PendingResponse){if(pendingResponse?.requestId==p.requestId){pendingResponse=null;responsePrefs.edit().remove("value").commit()}}
     init {
         try { val a = JSONArray(cache.openRead().use { String(it.readBytes(), Charsets.UTF_8) }); a.objects().forEach { cachedChats[it.getString("id")] = it }
-            state = state.copy(chats = cachedChats.values.map { Chat(it.getString("id"), it.optString("title", "Chat"), it.optBoolean("pinned")) })
+            state = state.copy(chats = cachedChats.values.map(Chat::fromJson))
         } catch (_: Exception) { }
         if(connection.url.isNotBlank()||bootstrap!=null)connectAutomatically(true)
     }
     fun notice(text: String?) { state = state.copy(notice = text) }
     fun input(text: String) { state = state.copy(input = text) }
-    fun page(page: String) { state = state.copy(page = page); when(page) {
+    fun page(page: String) { if (page != "Chat") chatSelection++; state = state.copy(page = page); when(page) {
+        "Setup", "Einstellungen" -> if(state.connected) action { val saved=client().json("/settings") as JSONObject;state=state.copy(settings=saved,model=saved.optString("model")) }
         "Modelle" -> refreshModels(); "Dateien", "Studio" -> refreshFiles(); "Work" -> refreshJobs(); "Memory" -> refreshMemory();
         "Speicher", "Speicher-Dateien", "Speicher-Bilder" -> refreshStorage(); "Training" -> refreshTraining();
         "Tools" -> refreshTools(); "Zeitpläne" -> refreshSchedules(); "Outlook" -> refreshIntegrations()
     } }
     fun appearance(theme: String, accent: String) { prefs.edit().putString("theme", theme).putString("accent", accent).apply(); state = state.copy(theme = theme, accent = accent) }
     private fun client(): Api = api ?: error("Zuerst in den Einstellungen mit deinem Backend verbinden")
-    private fun action(block: suspend () -> Unit) { viewModelScope.launch { try { block() } catch (e: CancellationException) { throw e } catch(e: Exception) { notice(e.message ?: "Unbekannter Fehler") } } }
+    private fun action(block: suspend () -> Unit) { viewModelScope.launch { try { block() } catch (e: CancellationException) { throw e } catch(e: Exception) { if(e is ResponsePending||e is java.net.SocketException||e is java.net.SocketTimeoutException||e is java.net.UnknownHostException){state=state.copy(connected=false,status="Verbindung wird wiederhergestellt");notice(if(e is ResponsePending)e.message else "Verbindung unterbrochen. Bitte Laptop und Tailscale-Verbindung prüfen.")}else notice(e.message ?: "Unbekannter Fehler") } } }
     private fun launchConnection(quiet:Boolean=false,block:suspend()->Unit){
         if(connectionJob?.isActive==true||state.streaming||state.sandboxBusy||state.preparingMedia)return
         connectionJob=viewModelScope.launch{
             try{block()}catch(e:CancellationException){throw e}catch(e:Exception){
+                reconnectFailures = (reconnectFailures + 1).coerceAtMost(3)
                 val text=when(e){is ApiFailure->e.message?:"Backend-Anfrage abgelehnt";is javax.net.ssl.SSLException->"Backend-Zertifikat konnte nicht bestätigt werden. Verbindungsdaten prüfen.";is java.io.IOException->ConnectionPolicy.unavailable(remoteAccessPrepared);else->e.message?:"Verbindung fehlgeschlagen"}
                 val networkFailure=e is java.io.IOException&&e !is ApiFailure&&e !is javax.net.ssl.SSLException
                 state=state.copy(connected=false,status=if(remoteSetupPending&&networkFailure)"Fernzugriff am Laptop noch einrichten" else text)
@@ -105,9 +140,29 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             }finally{state=state.copy(loading=false)}
         }
     }
-    fun connect(c:Connection,save:Boolean=true)=launchConnection{connectNow(c,save)}
+    fun connect(c:Connection) {
+        if (connectionLocked || automaticPairingAvailable) return
+        launchConnection { connectNow(c,true) }
+    }
+    fun pairFromQr(value: String) {
+        if (state.connected) return
+        val setup = try { ConnectionPolicy.readPairing(value, connection) }
+        catch (_:Exception) { notice("QR-Code ungültig, abgelaufen oder von einem anderen Laptop."); return }
+        val urls = setup.getJSONArray("urls")
+        val ordered = ConnectionPolicy.routes("", emptyList(), (0 until urls.length()).map { urls.getString(it) },
+            "", setup.getString("fingerprint"), vpnActive())
+        // Returning from the camera can trigger an automatic connection check.
+        viewModelScope.launch {
+            connectionJob?.join()
+            if (!state.connected && !state.streaming && !state.sandboxBusy && !state.preparingMedia) {
+                val checked = runCatching { ConnectionPolicy.readPairing(value, connection) }.getOrNull()
+                if (checked == null) { notice("QR-Code ist nicht mehr gültig."); return@launch }
+                launchConnection { pairNow(ordered,checked) }
+            }
+        }
+    }
     fun connectAutomatically(quiet:Boolean=false){
-        if(quiet&&lastConnectAttempt!=0L&&SystemClock.elapsedRealtime()-lastConnectAttempt<5000)return
+        if(quiet&&lastConnectAttempt!=0L&&SystemClock.elapsedRealtime()-lastConnectAttempt<ConnectionPolicy.retryDelay(reconnectFailures))return
         if(connectionJob?.isActive==true||state.streaming||state.sandboxBusy)return
         if(connection.url.isBlank()&&bootstrap==null)return
         lastConnectAttempt=SystemClock.elapsedRealtime()
@@ -118,7 +173,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             if(connection.token.isBlank())pairNow(candidates)
             else{
                 var failure:Exception?=null;var success=false
-                for(url in candidates)try{connectNow(connection.copy(url=url,urls=candidates),true);success=true;break}catch(e:Exception){failure=e}
+                for(url in candidates)try{connectNow(connection.copy(url=url,urls=candidates),true);success=true;break}catch(e:CancellationException){throw e}catch(e:Exception){failure=e}
                 if(!success)throw(failure?:java.io.IOException("Laptop nicht erreichbar"))
             }
         }
@@ -129,19 +184,43 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             candidate=Api(c)
             val health=candidate.json("/health") as JSONObject;val settings=candidate.json("/settings") as JSONObject
             val changedServer=connection.url!=c.url&&(connection.fingerprint.isBlank()||!connection.fingerprint.equals(c.fingerprint,true))
-            if(save)vault.save(c)
-            api?.close();api=candidate;candidate=null;connection=c
+            if(save && connection!=c)vault.save(c)
+            reconnectFailures = 0
+            api?.retire();api=candidate;candidate=null;connection=c
             if(changedServer){cachedChats.clear();cache.delete();state=state.copy(chats=emptyList(),chatId=null,messages=emptyList())}
             state=state.copy(connected=true,settings=settings,model=settings.optString("model"),status=if(health.optBoolean("ollama"))"Backend & Ollama bereit" else "Backend bereit · Ollama offline")
-            refreshChatsNow()
-            try{refreshModelsNow()}catch(_:Exception){state=state.copy(status="Backend bereit · Ollama nicht verfügbar",models=emptyList())}
-            try{refreshStorageNow();refreshTrainingNow()}catch(_:Exception){}
+            // The chat and accepted jobs are available immediately. Optional model and
+            // storage requests should never block sending or trigger a second pairing.
+            val active = api
+            resumePendingResponse()
+            viewModelScope.launch {
+                try { withTimeoutOrNull(12_000) {
+                    val chats = (active?.json("/chats") as? JSONArray)?.objects()?.mapNotNull { item ->
+                        item.nonEmptyText("id")?.let { Chat.fromJson(item) }
+                    }
+                    if (chats!=null && api===active) state=state.copy(chats=chats)
+                } } catch (e:CancellationException) { throw e } catch (_:Exception) {}
+            }
+            viewModelScope.launch {
+                try { withTimeoutOrNull(15_000) {
+                    val models = (active?.json("/models") as? JSONObject)?.optJSONArray("models")?.objects()
+                    if (models!=null && api===active) {
+                        val selected = state.model.ifBlank { models.firstOrNull()?.optString("name").orEmpty() }
+                        state=state.copy(models=models,model=selected)
+                    }
+                } } catch (e:CancellationException) { throw e } catch (_:Exception) {}
+            }
+            viewModelScope.launch {
+                try { withTimeoutOrNull(15_000) {
+                    if(api===active)refreshStorageNow()
+                    if(api===active)refreshTrainingNow()
+                } } catch (e:CancellationException) { throw e } catch (_:Exception) {}
+            }
         }catch(e:Exception){state=state.copy(connected=false,status="Verbindung fehlgeschlagen");throw e}
         finally{candidate?.close();state=state.copy(loading=false)}
     }
     fun pairAutomatically()=connectAutomatically()
-    private suspend fun pairNow(urls:List<String>) {
-        val setup=bootstrap?:error("Keine persönliche Kopplung vorhanden")
+    private suspend fun pairNow(urls:List<String>,setup:JSONObject=bootstrap?:error("Keine persönliche Kopplung vorhanden")) {
         state=state.copy(loading=true,status="Dein Laptop wird sicher gekoppelt …")
         val installPrefs=getApplication<Application>().getSharedPreferences("installation",Context.MODE_PRIVATE)
         val installation=installPrefs.getString("id",null)?:UUID.randomUUID().toString().also{installPrefs.edit().putString("id",it).commit()}
@@ -152,23 +231,45 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 temporary=Api(Connection(url,setup.getString("code"),setup.getString("fingerprint")))
                 val paired=temporary.json("/pair","POST",JSONObject().put("code",setup.getString("code")).put("installationId",installation).put("deviceName",(Build.MANUFACTURER+" "+Build.MODEL).take(80))) as JSONObject
                 connectNow(Connection(url,paired.getString("token"),setup.getString("fingerprint"),urls),true);connected=true;break
-            }catch(e:Exception){failure=e}finally{temporary?.close()}
+            }catch(e:CancellationException){throw e}catch(e:Exception){failure=e}finally{temporary?.close()}
         }
         if(!connected)throw(failure?:java.io.IOException("Laptop nicht erreichbar"))
     }
-    fun selectModel(model: String) { saveSettings(JSONObject().put("model", model)) }
+    fun selectModel(model: String) { if(!state.streaming)state=state.copy(generationProfile="",generation=null);saveSettings(JSONObject().put("model", model)) }
     fun saveSettings(j: JSONObject) = action { val saved = client().json("/settings", "PUT", j) as JSONObject; state = state.copy(settings = saved, model = saved.optString("model")); notice("Einstellungen gespeichert") }
-    private suspend fun refreshChatsNow() { val a = client().json("/chats") as JSONArray; state = state.copy(chats = a.objects().map { Chat(it.getString("id"), it.getString("title"), it.optBoolean("pinned")) }.sortedWith(compareByDescending<Chat> { it.pinned })); }
+    private suspend fun refreshChatsNow() {
+        val chats = client().json("/chats") as JSONArray
+        state = state.copy(chats = chats.objects().map(Chat::fromJson))
+    }
     fun refreshChats() = action { refreshChatsNow() }
-    fun newChat() { if (state.streaming || state.sandboxBusy || state.preparingMedia) { notice("Laufenden Auftrag zuerst beenden"); return }; state = state.copy(chatId = null, contextUsage=null, messages = emptyList(), input = "", partial = "", activity = "", attachments = emptyList(), mediaFrames=emptyList(), page = "Chat", editIndex = -1) }
-    private fun showChat(chat: JSONObject) { state = state.copy(chatId = chat.getString("id"), contextUsage=chat.optJSONObject("contextUsage"), messages = chat.getJSONArray("messages").objects().map { Message(it.getString("role"), it.optString("content"), it.optString("model"), it.optString("status", "completed"), it.optJSONArray("artifacts")?.objects()?:emptyList(), it.optJSONArray("approvals")?.objects()?:emptyList(), it.optString("kind"), it.optString("id"), it.optString("executionId"), it.optJSONObject("execution"), it.optJSONArray("memorySaved")?.length()?:0, it.optJSONArray("imageFiles")?.let{a->(0 until a.length()).map{a.getString(it)}}?:emptyList(), it.optJSONArray("mediaFrames")?.objects()?:emptyList(),it.optJSONArray("sources")?.objects()?:emptyList()) }, page = "Chat", partial = "", activity = "", editIndex = -1) }
+    private var chatSelection = 0L
+    fun newChat() { if (state.streaming || state.sandboxBusy || state.preparingMedia) { notice("Laufenden Auftrag zuerst beenden"); return }; chatSelection++; state = state.copy(chatId = null, contextUsage=null, messages = emptyList(), input = "", partial = "", activity = "",generationProfile="",generation=null, attachments = emptyList(), mediaFrames=emptyList(), page = "Chat", editIndex = -1) }
+    private fun showChat(chat: JSONObject) {
+        val id = chat.nonEmptyText("id") ?: return
+        state = state.copy(chatId=id, contextUsage=chat.optJSONObject("contextUsage"), messages=chat.chatMessages(),
+            page="Chat",partial="",activity="",workSteps=emptyList(),generationProfile="",generation=null,editIndex=-1)
+    }
     fun openChat(id: String) {
-        if (state.streaming || state.sandboxBusy) { notice("Laufenden Auftrag zuerst beenden"); return }
-        cachedChats[id]?.let { showChat(it) }
-        if (state.connected) action { val chat = client().json("/chats/$id") as JSONObject; showChat(chat); cacheChat(chat) }
+        if (state.streaming || state.sandboxBusy || state.preparingMedia) { notice("Laufenden Auftrag zuerst beenden"); return }
+        val selection = ++chatSelection
+        val cached = cachedChats[id]
+        if (cached != null) showChat(cached)
+        if (!state.connected) {
+            if (cached == null) notice("Chat ist offline nicht verfügbar")
+            connectAutomatically(true)
+            return
+        }
+        val current = api ?: return
+        action {
+            val chat = current.json("/chats/$id") as JSONObject
+            if (current !== api || chat.nonEmptyText("id") != id || chat.optJSONArray("messages") == null) return@action
+            if (selection != chatSelection || state.streaming || state.sandboxBusy || state.editIndex >= 0) return@action
+            showChat(chat)
+            cacheChat(chat)
+        }
     }
     private fun cacheChat(chat: JSONObject) {
-        val safe = JSONObject(chat.toString()); safe.getJSONArray("messages").objects().forEach { it.remove("images") }
+        val safe = JSONObject(chat.toString()); safe.optJSONArray("messages")?.let { a -> repeat(a.length()) { a.optJSONObject(it)?.remove("images") } }
         cachedChats[chat.getString("id")] = safe
         try { val stream = cache.startWrite(); try { stream.write(JSONArray(cachedChats.values.toList()).toString().toByteArray()); cache.finishWrite(stream) } catch (e: Exception) { cache.failWrite(stream); throw e } } catch (_: Exception) { notice("Offline-Cache konnte nicht gespeichert werden") }
     }
@@ -181,15 +282,18 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun effort(level:String){ if(level !in listOf("light","medium","high","ultra")||state.settings.optString("reasoningLevel","medium")==level)return;state=state.copy(settings=JSONObject(state.settings.toString()).put("reasoningLevel",level));saveSettings(JSONObject().put("reasoningLevel",level)) }
     fun speed(mode:String){state=state.copy(speedMode=mode);notice(if(mode=="normal")"Standard angewendet" else "Schnellprojektmodus angewendet · nur nächster Auftrag")}
     fun send(regenerate: Boolean = false) {
+        chatSelection++
+        if(state.loading||connectionJob?.isActive==true){notice("Verbindung wird gerade aufgebaut. Bitte kurz warten.");return}
         if (state.streaming || state.sandboxBusy || state.preparingMedia || (!regenerate && state.input.isBlank())) return
         val command=if(regenerate)ChatCommand(state.input,state.speedMode)else parseChatCommand(state.input,state.speedMode)
         command.notice?.let{notice(it)};state=state.copy(speedMode=command.mode)
         if(!regenerate&&command.text.isBlank()){state=state.copy(input="");return}
-        val text = command.text; val effort=state.settings.optString("reasoningLevel","medium"); val attachments = state.attachments; val frames=state.mediaFrames; val edit = state.editIndex
+        val text = command.text; val generationRequest=mediaCommand(text); val effort=state.settings.optString("reasoningLevel","medium"); val attachments = state.attachments; val frames=state.mediaFrames; val edit = state.editIndex
+        if(generationRequest!=null&&(attachments.isNotEmpty()||frames.isNotEmpty())){notice("Bild- und Videobefehle verwenden derzeit eine Textbeschreibung. Anhänge zuerst entfernen.");return}
         action {
-            val api = client(); if (state.model.isBlank()) error("Zuerst im Model Hub ein installiertes Modell auswählen")
+            val api = client(); if (state.model.isBlank()&&generationRequest==null) error("Zuerst im Model Hub ein installiertes Modell auswählen")
             val id = state.chatId ?: (api.json("/chats", "POST", JSONObject()) as JSONObject).getString("id")
-            state = state.copy(chatId = id, streaming = true, partial = "", activity = "", execution = null, input = "", editIndex = -1, attachments = emptyList(), mediaFrames=emptyList())
+            state = state.copy(chatId = id, streaming = true, partial = "", activity = "", generationProfile=generationRequest?.profile?:"",generation=null, execution = null, input = "", editIndex = -1, attachments = emptyList(), mediaFrames=emptyList())
             if (!regenerate) { val prior = if (edit >= 0) state.messages.take(edit) else state.messages; state = state.copy(messages = prior + Message("user", text)) }
             else state = state.copy(messages = state.messages.dropLastWhile { it.role != "user" })
             var streamError: String? = null
@@ -197,10 +301,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             try {
                 val body = JSONObject().put("content", text).put("model", state.model).put("reasoningLevel",effort).put("speedMode",command.mode).put("regenerate", regenerate).put("editIndex", edit).put("attachments", JSONArray(attachments)).put("mediaFrames",JSONArray(frames))
                 if(PhoneControlState.active)body.put("deviceSession",PhoneControlState.sessionId)
-                streamError = consumeStream("/chats/$id/message",body)
+                var reply:JSONObject?=null
+                streamError = consumeStream("/chats/$id/message",body,onMessage={reply=it})
+                if(streamError==null)streamError=runAutomaticBuilds(id,reply)
                 streamError?.let { notice(it) }
-            } catch (e: Exception) { requestFailed=true; throw e } finally {
-                state = state.copy(streaming = false, activity = "", speedMode="normal")
+            } catch (e: Exception) { requestFailed=pendingResponse==null&&!(e is ApiFailure&&e.status==409); throw e } finally {
+                state = state.copy(streaming = false, responseRecovering=false, sandboxBusy=false,execution=null,activity = "", generationProfile="",generation=null,speedMode="normal")
                 try { val chat = api.json("/chats/$id") as JSONObject; showChat(chat); cacheChat(chat); refreshChatsNow() }
                 catch (_: Exception) { if(state.partial.isNotBlank()) state=state.copy(messages=state.messages+Message("assistant",state.partial,state.model,"interrupted"),partial="");notice("Verbindung unterbrochen. Chat später erneut öffnen.") }
                 if(requestFailed&&!regenerate&&state.input.isBlank())state=state.copy(input=text,attachments=attachments,mediaFrames=frames,editIndex=edit)
@@ -209,37 +315,107 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
     fun cancel() = action { state.chatId?.let { client().json("/chats/$it/cancel", "POST") } }
     suspend fun voiceTurn(text:String):String{
-        check(!state.streaming&&!state.sandboxBusy){"Laufenden Auftrag zuerst beenden"}
+        check(!state.streaming&&!state.sandboxBusy&&!state.loading){"Laufenden Auftrag oder Verbindungsaufbau zuerst beenden"}
         val active=client();check(state.model.isNotBlank()){"Zuerst ein Modell auswählen"}
         val id=state.chatId?:(active.json("/chats","POST",JSONObject()) as JSONObject).getString("id")
         state=state.copy(chatId=id,streaming=true,partial="",activity="",messages=state.messages+Message("user",text))
         try{
             val body=JSONObject().put("content",text).put("model",state.model).put("voice",true)
             if(PhoneControlState.active)body.put("deviceSession",PhoneControlState.sessionId)
-            consumeStream("/chats/$id/message",body)?.let{error(it)}
+            var reply:JSONObject?=null
+            consumeStream("/chats/$id/message",body,onMessage={reply=it})?.let{error(it)}
+            runAutomaticBuilds(id,reply)?.let{error(it)}
             val chat=active.json("/chats/$id") as JSONObject;showChat(chat);cacheChat(chat);refreshChatsNow()
             return state.messages.lastOrNull{it.role=="assistant"}?.content?:error("Keine bestätigte Antwort")
-        }finally{state=state.copy(streaming=false,partial="",activity="")}
+        }finally{state=state.copy(streaming=false,responseRecovering=false,sandboxBusy=false,execution=null,partial="",activity="")}
     }
     fun repairSandbox(approvalId:String){
         if(state.streaming||state.sandboxBusy)return
         val approval=state.messages.flatMap{it.approvals}.firstOrNull{it.optString("id")==approvalId}?:return
-        input("Korrigiere das fehlgeschlagene Build-Skript. Erkläre kurz die Ursache und bereite ein neues, gültiges Skript zur Prüfung vor. Keine identische Wiederholung. Fehler: "+approval.optString("error").take(1800)+"\nSprache: "+approval.optString("language")+"\nVorheriges Skript:\n"+approval.optString("script").take(12000));send()
+        val inputs=approval.optJSONArray("inputFiles")?.let{a->(0 until a.length()).map{a.getString(it)}}?:emptyList()
+        input(SandboxRepair.prompt(approval.optString("error"),approval.optString("script"),approval.optString("language"),inputs,approval.optJSONObject("recovery")?.toString()?:""));send()
     }
-    private suspend fun consumeStream(path:String,body:JSONObject):String? {
+    private fun resumePendingResponse(){
+        val pending=pendingResponse?:return
+        if(!state.connected||state.streaming||state.sandboxBusy||state.preparingMedia)return
+        state=state.copy(chatId=pending.chatId,streaming=true,responseRecovering=true,sandboxBusy=pending.path.endsWith("sandbox/stream"),activity="Auftrag wird wieder geladen …",page="Chat",partial="")
+        action{
+            try{
+                cachedChats[pending.chatId]?.let{showChat(it)}
+                var reply:JSONObject?=null
+                val error=consumeStream(pending.path,JSONObject(),pending){reply=it}
+                (error?:runAutomaticBuilds(pending.chatId,reply))?.let{notice(it)}
+            }
+            catch(e:ApiFailure){if(e.status==404&&state.input.isBlank())state=state.copy(input=pending.draft);throw e}
+            finally{state=state.copy(streaming=false,responseRecovering=false,sandboxBusy=false,activity="");try{val chat=client().json("/chats/${pending.chatId}") as JSONObject;showChat(chat);cacheChat(chat)}catch(_:Exception){}}
+        }
+    }
+    private suspend fun runAutomaticBuilds(chatId:String,initial:JSONObject?):String?{
+        var reply=initial
+        val started=mutableSetOf<String>()
+        while(true){
+            if(!state.autoIsolatedBuild)return null
+            val approval=reply?.optJSONArray("approvals")?.objects()?.firstOrNull{
+                it.nonEmptyText("id")!=null&&!it.has("error")&&it.optBoolean("managedBuild")&&it.optString("status")=="pending"&&
+                    it.optString("runner") in setOf("container","windows_sandbox")
+            }?:return null
+            val id=approval.optString("id")
+            val revision=approval.optString("sourceRevision",id)
+            if(id.isBlank()||!started.add(revision))return null
+            state=state.copy(sandboxBusy=true,partial="",activity="Isolierter APK-Build wird gestartet …",
+                execution=JSONObject().put("phase","running").put("label","Isolierter APK-Build").put("script",approval.optString("script")))
+            reply=null
+            val requestId=UUID.nameUUIDFromBytes("adis-build:$chatId:$id".toByteArray(Charsets.UTF_8)).toString()
+            val error=consumeStream("/chats/$chatId/sandbox/stream",JSONObject().put("approvalId",id).put("automatic",true).put("requestId",requestId),onMessage={reply=it})
+            if(error!=null)return error
+        }
+    }
+    private suspend fun consumeStream(path:String,body:JSONObject,resume:PendingResponse?=null,onMessage:(JSONObject)->Unit={}):String? {
         var error:String?=null;var completed=false;val buffer=StringBuilder();var lastFrame=0L
+        val sandboxStream=path.endsWith("/sandbox/stream")
+        if(!sandboxStream&&resume==null)state=state.copy(workSteps=emptyList(),contextUsage=null)
+        if(sandboxStream)body.put("androidQaPreview",true)
+        val operation=resume?:PendingResponse.from(path,body.optString("requestId").ifBlank{UUID.randomUUID().toString()})?.copy(draft=state.messages.lastOrNull{it.role=="user"}?.content?:"")
+        if(operation!=null){body.put("requestId",operation.requestId);rememberResponse(operation)}
+        val active=client()
         suspend fun flush(){if(buffer.isNotEmpty()){val delta=buffer.toString();buffer.setLength(0);withContext(Dispatchers.Main){state=state.copy(partial=state.partial+delta)}}}
-        client().stream(path,body){event->
-            if(event.has("delta")){buffer.append(event.getString("delta"));val now=SystemClock.uptimeMillis();if(now-lastFrame>=40){flush();lastFrame=now}}
-            if(event.has("activity")||event.has("execution")||event.has("memorySaved")||event.has("notice")||event.has("contextUsage"))withContext(Dispatchers.Main){
+        val receive:suspend(JSONObject)->Unit={event->
+            if(event.optBoolean("reconnecting"))withContext(Dispatchers.Main){state=state.copy(responseRecovering=true,androidQaPreview=null,activity=event.optString("activity","Verbindung wird wiederhergestellt …"))}
+            if(event.optBoolean("reconnected"))withContext(Dispatchers.Main){if(api===active){if(connection.url!=active.activeUrl()){connection=connection.copy(url=active.activeUrl());vault.save(connection)};state=state.copy(connected=true,responseRecovering=false,status="Backend verbunden",activity=event.optString("activity","Verbunden · KI arbeitet am Laptop weiter …"))}}
+            if(event.has("delta")){buffer.append(event.getString("delta"));val now=SystemClock.uptimeMillis();if(now-lastFrame>=65){flush();lastFrame=now}}
+            if(event.has("workStep")||event.has("generation")||event.has("activity")||event.has("execution")||event.has("memorySaved")||event.has("notice")||event.has("contextUsage"))withContext(Dispatchers.Main){
+                event.optJSONObject("workStep")?.let { step ->
+                    val id=step.optString("id")
+                    if(id.isNotBlank())state=state.copy(workSteps=(state.workSteps.filterNot{it.optString("id")==id}+step).takeLast(16))
+                }
                 if(event.has("contextUsage"))state=state.copy(contextUsage=event.optJSONObject("contextUsage"))
+                if(event.has("generation"))state=state.copy(generation=event.optJSONObject("generation"),generationProfile=event.optJSONObject("generation")?.optString("profile")?:state.generationProfile)
                 if(event.has("activity"))state=state.copy(activity=event.getString("activity"))
-                if(event.has("execution"))state=state.copy(execution=event.getJSONObject("execution"))
+                if(event.has("execution")){
+                    val execution=event.getJSONObject("execution")
+                    state=state.copy(execution=execution,activity=if(event.has("activity"))state.activity else "")
+                }
                 if(event.has("memorySaved"))notice("Erinnerung gespeichert")
                 if(event.has("notice"))notice(event.getString("notice"))
             }
+            if(sandboxStream)event.optJSONObject("androidQaPreview")?.let { frame ->
+                val preview=withContext(Dispatchers.Default){AndroidQaPreview.decode(frame)}
+                if(preview!=null)withContext(Dispatchers.Main){
+                    if(state.streaming&&state.sandboxBusy&&state.chatId==operation?.chatId)
+                        state=state.copy(androidQaPreview=preview)
+                }
+            }
             if(event.has("error"))error=event.getString("error")
-            if(event.optBoolean("done"))completed=true
+            if(event.optBoolean("done")){
+                completed=true
+                event.optJSONObject("message")?.let(onMessage)
+            }
+        }
+        try{if(resume!=null)active.resumeResponse(resume,receive)else active.stream(path,body,receive)}
+        catch(e:ApiFailure){if(operation!=null&&e.status in listOf(400,404,409))finishResponse(operation);throw e}
+        finally{
+            if(sandboxStream)state=state.copy(androidQaPreview=null)
+            if(operation!=null&&(completed||error!=null))finishResponse(operation)
         }
         flush()
         if(!completed&&error==null)throw java.io.IOException("Die Antwort wurde unterbrochen. Bitte erneut verbinden.")
@@ -253,7 +429,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         action {
             try{consumeStream("/chats/$id/sandbox/stream",JSONObject().put("approvalId",approvalId))?.let{notice(it)}}
             finally{
-                state=state.copy(sandboxBusy=false,streaming=false,execution=null,activity="")
+                state=state.copy(sandboxBusy=false,streaming=false,responseRecovering=false,execution=null,activity="")
                 try{val chat=client().json("/chats/$id") as JSONObject;showChat(chat);cacheChat(chat);refreshChatsNow();refreshStorageNow()}
                 catch(_:Exception){notice("Ergebnis später über den Chat erneut laden.")}
             }
@@ -319,6 +495,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }finally{state=state.copy(preparingMedia=false)}
     }
     fun removeAttachment(name:String){state=state.copy(attachments=state.attachments-name,mediaFrames=state.mediaFrames.filter{it.optString("name")!=name})}
+    fun saveGeneratedMedia(name:String)=action { GeneratedMediaGallery.save(getApplication(),name){output->client().download("/files/$name",output)};notice("In Galerie gespeichert") }
     fun download(path:String,uri:Uri) = action {withContext(Dispatchers.IO){getApplication<Application>().contentResolver.openOutputStream(uri)?.use{client().download(path,it)}?:error("Datei konnte nicht gespeichert werden")};notice("Datei gespeichert")}
     fun readFile(name:String,ready:(String)->Unit) = action {ready(String(client().bytes("/files/$name"),Charsets.UTF_8))}
     fun startAgent(task:String) = action {client().json("/jobs","POST",JSONObject().put("task",task).put("model",state.model));refreshJobs();notice("Auftrag angelegt")}
@@ -333,5 +510,5 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun schedule(task:String,minutes:Int,repeat:Boolean) = action {client().json("/schedules","POST",JSONObject().put("task",task).put("model",state.model).put("nextRun",java.time.Instant.now().plusSeconds(minutes*60L).toString()).put("intervalMinutes",if(repeat)minutes else 0));refreshSchedules()}
     fun deleteSchedule(id:String) = action {client().json("/schedules/$id","DELETE");refreshSchedules()}
     fun call(path:String,body:JSONObject=JSONObject(),done:(JSONObject)->Unit) = action {done(client().json(path,"POST",body) as JSONObject)}
-    override fun onCleared(){networkPause();api?.close();super.onCleared()}
+    override fun onCleared(){networkPause();api?.close(force=true);super.onCleared()}
 }

@@ -7,7 +7,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.animation.slideInVertically
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import kotlinx.coroutines.delay
@@ -24,8 +25,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -34,49 +38,48 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
 
-@Composable fun ChatScreen(model:AppModel,onAttach:()->Unit,onSpeech:()->Unit,onVoice:()->Unit,onRead:(String)->Unit,onDownload:(String,String)->Unit) {
-    val s=model.state;val colors=MaterialTheme.colorScheme;val list=key(s.chatId){rememberLazyListState()}
-    val nearEnd by remember{derivedStateOf {val info=list.layoutInfo;(info.visibleItemsInfo.lastOrNull()?.index?:0)>=info.totalItemsCount-3}}
+@Composable fun ChatScreen(model:AppModel,onAttach:()->Unit,onSpeech:()->Unit,onRead:(String)->Unit,onDownload:(String,String)->Unit) {
+    val s=model.state;val generationLabel=composerMediaProfile(s.input,s.generationProfile,s.streaming);val colors=MaterialTheme.colorScheme;val list=key(s.chatId){rememberLazyListState()}
+    val showWelcome=s.messages.isEmpty()&&!s.streaming
+    val nearEnd by remember(list){derivedStateOf {val info=list.layoutInfo;(info.visibleItemsInfo.lastOrNull()?.index?:0)>=info.totalItemsCount-3}}
     val visibleMessages=remember(s.messages){val summarized=s.messages.map{it.executionId}.filter{it.isNotBlank()}.toSet();s.messages.withIndex().filter{it.value.kind!="sandbox-result"||it.value.id !in summarized}}
     LaunchedEffect(s.chatId){
         delay(60)
         if(s.messages.isNotEmpty()&&list.layoutInfo.totalItemsCount>0)list.scrollToItem(list.layoutInfo.totalItemsCount-1)
-        snapshotFlow{Triple(model.state.messages.size,model.state.partial.length,model.state.execution?.optString("phase"))}.conflate().collect{
-            if((model.state.messages.isNotEmpty()||model.state.streaming)&&nearEnd&&!list.isScrollInProgress){val count=list.layoutInfo.totalItemsCount;if(count>0)list.animateScrollToItem(count-1)}
+        snapshotFlow{listOf(model.state.messages.size,model.state.partial.length,model.state.execution?.optString("phase"),model.state.androidQaPreview?.step, model.state.workSteps.lastOrNull())}.conflate().collect{
+            if((model.state.messages.isNotEmpty()||model.state.streaming)&&nearEnd&&!list.isScrollInProgress){
+                val count=list.layoutInfo.totalItemsCount
+                if(count>0)list.scrollToItem(count-1)
+            }
         }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,contentPadding=PaddingValues(horizontal=20.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(22.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            if(s.messages.isEmpty()&&!s.streaming)item{
-                Column(Modifier.widthIn(max=740.dp).fillMaxWidth().padding(top=24.dp),verticalArrangement=Arrangement.spacedBy(24.dp)){
-                    Box(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(colors.primary.copy(alpha=.16f),colors.surface.copy(alpha=.3f))),RoundedCornerShape(28.dp)).border(1.dp,colors.primary.copy(alpha=.15f),RoundedCornerShape(28.dp)).padding(26.dp)){
-                        Column(verticalArrangement=Arrangement.spacedBy(16.dp)){
-                            Row(verticalAlignment=Alignment.CenterVertically){SparkLogo(Modifier.size(25.dp));Spacer(Modifier.width(9.dp));Text("DEIN RAUM FÜR IDEEN",fontSize=10.sp,letterSpacing=1.8.sp,color=colors.primary)}
-                            Text("Was bauen\nwir heute?",fontWeight=FontWeight.Bold,fontSize=36.sp,lineHeight=42.sp)
-                            Text("Denken. Entwickeln. Erschaffen.\nMit deiner KI auf deinem Laptop.",color=colors.onSurfaceVariant,fontSize=14.sp,lineHeight=21.sp)
-                        }
-                    }
-                    Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-                        Suggestion("01","Etwas verstehen","Erkläre mir einen schwierigen Begriff ganz einfach."){model.input("Erkläre mir Schritt für Schritt, wie ein KI-Sprachmodell funktioniert. Erkläre es anschließend wie für die 5. Klasse.")}
-                        Suggestion("02","Code entwickeln","Eine Idee gemeinsam in Code verwandeln."){model.input("Hilf mir, ein kleines Programm zu planen. Frage mich zuerst, was es können soll und auf welchem Gerät es laufen soll.")}
-                        Suggestion("03","Dateien erstellen","Direkt im Chat erstellen und herunterladen."){model.input("Erstelle mir eine Textdatei mit einem kurzen Lernplan und hänge sie zum Download an.")}
-                    }
-                    if(!s.connected)TextButton(onClick={model.page("Einstellungen")}){Text("Laptop verbinden und loslegen →")}
-                }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,contentPadding=PaddingValues(horizontal=20.dp,vertical=14.dp),
+            verticalArrangement=if(showWelcome)Arrangement.Center else Arrangement.spacedBy(22.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            if(showWelcome)item(key="chat-welcome"){
+                ChatWelcome(s.connected,s.input.isBlank(),model::input){model.page("Verbindung")}
             }
-            itemsIndexed(visibleMessages,key={_,entry->entry.value.id.ifBlank{entry.index.toString()+entry.value.role}}){_,entry->
+            itemsIndexed(visibleMessages,key={_,entry->entry.chatRowKey()}){_,entry->
                 val message=entry.value;val index=entry.index
-                MessageView(message,isLast=index==s.messages.lastIndex,canAct=!s.streaming&&!s.sandboxBusy,onEdit={model.edit(index)},onRegenerate={model.send(true)},onRead={onRead(message.content)},onDownload=onDownload,onFileEdit={name->model.input("Bearbeite die Datei $name: ")},onApprove=model::executeSandbox,onRenew=model::renewSandbox,onRepair=model::repairSandbox)
+                MessageView(model,message,isLast=index==s.messages.lastIndex,canAct=!s.streaming&&!s.sandboxBusy,onEdit={model.edit(index)},onRegenerate={model.send(true)},onRead={onRead(message.content)},onDownload=onDownload,onFileEdit={name->model.input("Bearbeite die Datei $name: ")},onApprove=model::executeSandbox,onRenew=model::renewSandbox,onRepair=model::repairSandbox)
             }
             if(s.streaming)item{Column(Modifier.fillMaxWidth().widthIn(max=840.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                Row(verticalAlignment=Alignment.CenterVertically){SparkLogo(Modifier.size(18.dp));Spacer(Modifier.width(9.dp));Text("ADIS KI",fontSize=12.sp,fontWeight=FontWeight.SemiBold);Spacer(Modifier.width(12.dp));ThinkingDots()}
-                AnimatedVisibility(s.execution!=null&&s.partial.isEmpty(),enter=fadeIn(tween(160)),exit=fadeOut(tween(120))){s.execution?.let{ExecutionIndicator(it)}}
-                if(s.partial.isNotEmpty())Markdown(s.partial)
-                else if(s.execution==null)Text(s.activity.ifBlank { "Antwort wird vorbereitet …" },color=colors.onSurfaceVariant,fontSize=13.sp)
+                Row(verticalAlignment=Alignment.CenterVertically){SparkLogo(Modifier.size(18.dp));Spacer(Modifier.width(9.dp));Text(s.generationProfile.ifBlank{"ADIS KI"},fontSize=12.sp,fontWeight=FontWeight.SemiBold);Spacer(Modifier.width(12.dp));ThinkingDots()}
+                s.generation?.takeIf{it.optInt("totalSteps")>0}?.let{LinearProgressIndicator(progress={it.optInt("step").toFloat().div(it.optInt("totalSteps")).coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth())}
+                if(s.responseRecovering)Text(s.activity.ifBlank{"Verbindung wird wiederhergestellt · Auftrag läuft am Laptop weiter …"},fontSize=12.sp,color=colors.primary)
+                WorkTimeline(s.workSteps)
+                AnimatedVisibility(s.execution!=null,enter=fadeIn(tween(160)),exit=fadeOut(tween(120))){s.execution?.let{ExecutionIndicator(it)}}
+                s.androidQaPreview?.let { TestPreview(it) }
+                AnimatedVisibility(s.partial.isNotEmpty(),enter=fadeIn(tween(190))){
+                    StreamingAnswer(s.partial)
+                }
+                if(s.execution?.optString("phase")!="running"&&!s.responseRecovering&&s.activity!="Werkzeug wird ausgeführt …"&&s.workSteps.none{it.optString("phase")=="requested"&&s.activity.trimEnd(' ','…')==it.optString("label")}&&(s.activity.isNotBlank()||s.partial.isEmpty()&&s.execution==null))
+                    Text(s.activity.ifBlank { "Antwort wird vorbereitet …" },color=colors.onSurfaceVariant,fontSize=13.sp)
             }}
-            item(key="conversation-tail"){Spacer(Modifier.height(1.dp))}
+            if(!showWelcome)item(key="conversation-tail"){Spacer(Modifier.height(1.dp))}
         }
         Surface(color=colors.background) {
             Column(Modifier.widthIn(max=840.dp).fillMaxWidth().padding(horizontal=14.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -84,28 +87,110 @@ import org.json.JSONObject
                 if(s.preparingMedia)Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){CircularProgressIndicator(Modifier.size(15.dp),strokeWidth=2.dp);Text("Anhang wird vorbereitet …",fontSize=12.sp,color=colors.onSurfaceVariant)}
                 if(s.mediaFrames.isNotEmpty())Text("Video-Stichprobe · "+s.mediaFrames.size+" Einzelbilder · ohne Ton",fontSize=11.sp,color=colors.onSurfaceVariant)
                 if(s.attachments.isNotEmpty())Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){s.attachments.forEach{name->InputChip(selected=true,onClick={model.removeAttachment(name)},label={Text(name.takeLast(22),fontSize=11.sp)},trailingIcon={Icon(Icons.Outlined.Close,"Anhang entfernen",Modifier.size(14.dp))})}}
-                Surface(color=colors.surface,shape=RoundedCornerShape(24.dp),border=BorderStroke(1.dp,colors.outline.copy(alpha=.6f)),modifier=Modifier.animateContentSize()){
-                    Column {
-                        TextField(value=s.input,onValueChange=model::input,modifier=Modifier.fillMaxWidth(),placeholder={Text("Frag ADIS KI …",fontSize=15.sp)},maxLines=5,enabled=true,
-                            colors=TextFieldDefaults.colors(focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,disabledContainerColor=Color.Transparent,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,disabledIndicatorColor=Color.Transparent))
-                        Row(Modifier.fillMaxWidth().padding(start=16.dp,end=8.dp),verticalAlignment=Alignment.CenterVertically){Text(s.model,Modifier.weight(1f),fontSize=11.sp,color=colors.onSurfaceVariant,maxLines=1);EffortControl(s.settings.optString("reasoningLevel","medium"),s.model,s.speedMode,!s.streaming,model::effort,model::speed)}
-                        Row(Modifier.fillMaxWidth().padding(start=4.dp,end=10.dp,bottom=7.dp),verticalAlignment=Alignment.CenterVertically){
-                            IconButton(onClick=onAttach,enabled=!s.streaming&&!s.preparingMedia&&s.connected){Icon(Icons.Outlined.Add,"Datei, Bild oder Video anhängen",Modifier.size(23.dp))}
-                            FilledIconButton(onClick=onVoice,enabled=s.connected&&!s.streaming&&!s.sandboxBusy,modifier=Modifier.size(36.dp).semantics{contentDescription="Sprachmodus öffnen"},colors=IconButtonDefaults.filledIconButtonColors(containerColor=colors.primary,contentColor=colors.onPrimary)){VoiceMicIcon(false,colors.onPrimary)}
-                            TextButton(onClick=onSpeech,enabled=!s.streaming){Text("Diktat",fontSize=12.sp,color=colors.onSurfaceVariant)}
-                            Spacer(Modifier.weight(1f))
-                            FilledIconButton(onClick={if(s.streaming)model.cancel()else model.send()},enabled=s.streaming||(!s.sandboxBusy&&!s.preparingMedia&&s.input.isNotBlank()&&s.connected),shape=RoundedCornerShape(14.dp),modifier=Modifier.size(42.dp)){
-                                if(s.streaming)Icon(Icons.Outlined.Close,"Antwort abbrechen",Modifier.size(21.dp))else Icon(Icons.AutoMirrored.Outlined.Send,"Nachricht senden",Modifier.size(21.dp))
-                            }
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    ContextMeter(s.contextUsage,s.settings.optInt("num_ctx",4096))
+                    TextButton(onClick={model.page("Modelle")},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=4.dp)){
+                        Text(generationLabel.ifBlank{s.model}.ifBlank{"Modell wählen"},maxLines=1,fontSize=12.sp,color=colors.onSurfaceVariant,
+                            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                    if(generationLabel.isBlank())EffortControl(s.settings.optString("reasoningLevel","medium"),s.model,s.speedMode,!s.streaming,model::effort,model::speed)
+                }
+                Surface(color=colors.surfaceVariant,shape=RoundedCornerShape(29.dp),border=BorderStroke(1.dp,colors.outline.copy(alpha=.60f))){
+                    Row(Modifier.fillMaxWidth().padding(horizontal=4.dp).animateContentSize(tween(160)),verticalAlignment=Alignment.CenterVertically){
+                        IconButton(onClick=onAttach,enabled=!s.streaming&&!s.preparingMedia&&s.connected){Icon(Icons.Outlined.Add,"Datei, Bild oder Video anhängen",Modifier.size(25.dp))}
+                        TextField(value=s.input,onValueChange=model::input,modifier=Modifier.weight(1f),
+                            placeholder={Text("ADIS KI fragen",Modifier.fillMaxWidth(),textAlign=androidx.compose.ui.text.style.TextAlign.Center,fontSize=16.sp,color=colors.onSurfaceVariant)},maxLines=5,
+                            colors=TextFieldDefaults.colors(focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent))
+                        if(!s.streaming)IconButton(onClick=onSpeech,modifier=Modifier.semantics{contentDescription="Diktat"}){
+                            VoiceMicIcon(false,colors.onSurface)
+                        }
+                        if(s.streaming||s.input.isNotBlank())FilledIconButton(onClick={if(s.streaming)model.cancel()else model.send()},
+                            enabled=s.streaming||(!s.loading&&!s.sandboxBusy&&!s.preparingMedia&&s.connected)){
+                            if(s.streaming)Icon(Icons.Outlined.Close,"Antwort abbrechen",Modifier.size(21.dp))else Icon(Icons.AutoMirrored.Outlined.Send,"Nachricht senden",Modifier.size(21.dp))
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){ContextMeter(s.contextUsage,s.settings.optInt("num_ctx",4096));Text("Lokale KI kann Fehler machen. Prüfe wichtige Angaben.",Modifier.weight(1f),fontSize=10.sp,color=colors.onSurfaceVariant)}
             }
         }
     }
 }
 
+@Composable private fun TestPreview(preview: AndroidQaPreview) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.surfaceContainer,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, colors.outlineVariant)
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Android-Testvorschau", style = MaterialTheme.typography.labelLarge)
+            Text(
+                if (preview.step == 0) "App gestartet" else "Testschritt ${preview.step} von ${preview.totalSteps} bestätigt",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
+            )
+            Image(
+                bitmap = preview.image, contentDescription = "Bildschirm des isolierten Android-Testemulators",
+                modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)).background(colors.surface),
+                contentScale = ContentScale.Fit
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun ChatWelcome(connected:Boolean,showSuggestions:Boolean,onDraft:(String)->Unit,onConnect:()->Unit){
+    val c=MaterialTheme.colorScheme
+    val greeting=when(java.time.LocalTime.now().hour){
+        in 5..10->"Guten Morgen"
+        in 11..17->"Schönen guten Tag"
+        else->"Guten Abend"
+    }
+    val shape=RoundedCornerShape(26.dp)
+    Column(Modifier.widthIn(max=530.dp).fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){
+        Text("$greeting, Adis",fontWeight=FontWeight.SemiBold,fontSize=21.sp,letterSpacing=(-.5).sp)
+        Text("Wobei kann ich dir helfen?",Modifier.padding(top=4.dp),fontWeight=FontWeight.Medium,fontSize=20.sp,color=c.onSurfaceVariant)
+        Spacer(Modifier.height(26.dp))
+        AnimatedVisibility(showSuggestions,enter=fadeIn(tween(220))+slideInVertically{it/5},exit=fadeOut(tween(120))){
+            Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){
+                Box(Modifier.fillMaxWidth().padding(bottom=6.dp)){
+                    Box(Modifier.matchParentSize().padding(horizontal=9.dp).offset(y=7.dp).background(c.surface,shape).border(1.dp,c.outline.copy(alpha=.32f),shape))
+                    Surface(onClick={onDraft("Hilf mir, meine App-Idee auszuarbeiten und umzusetzen: ")},color=c.surfaceContainer,shape=shape,border=BorderStroke(1.dp,c.outline.copy(alpha=.5f))){
+                        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                            AndroidView(factory={AdisOrbitView(it)},modifier=Modifier.size(47.dp),update={it.setAccent(c.primary.toArgb())})
+                            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                                Text("App entwickeln",fontSize=16.sp,fontWeight=FontWeight.SemiBold)
+                                Text("Was soll deine App können?",color=c.onSurfaceVariant,fontSize=14.sp)
+                            }
+                            LineIcon("chevron",Modifier.size(15.dp))
+                        }
+                    }
+                }
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    TextButton(onClick={onDraft("Erkläre mir Schritt für Schritt: ")}){Text("Frage klären",color=c.onSurfaceVariant,fontSize=13.sp)}
+                    TextButton(onClick={onDraft("Erstelle mir eine Datei mit folgendem Inhalt: ")}){Text("Datei erstellen",color=c.onSurfaceVariant,fontSize=13.sp)}
+                }
+            }
+        }
+        if(!connected)TextButton(onClick=onConnect){
+            LineIcon("laptop",Modifier.size(17.dp),c.primary)
+            Spacer(Modifier.width(8.dp))
+            Text("Laptop verbinden")
+        }
+    }
+}
+
+@Composable private fun StreamingAnswer(text:String){
+    val paragraphs=remember(text){text.split("\n\n")}
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        paragraphs.forEachIndexed{index,paragraph->key(index){
+            val transition=remember{MutableTransitionState(false).apply{targetState=true}}
+            AnimatedVisibility(transition,enter=fadeIn(tween(180))+slideInVertically(tween(180)){it.coerceAtMost(32)/4}){
+                if(paragraph.isNotEmpty())Text(paragraph,fontSize=16.sp,lineHeight=25.sp)
+            }
+        }}
+    }
+}
 
 @Composable private fun ExecutionIndicator(execution:JSONObject){
     val c=MaterialTheme.colorScheme;val running=execution.optString("phase")=="running"
@@ -116,7 +201,7 @@ import org.json.JSONObject
         Row(Modifier.fillMaxWidth().clickable{expanded=!expanded}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
             LineIcon("terminal",Modifier.size(16.dp),c.onSurfaceVariant)
             val seconds=(if(running)elapsed else execution.optLong("durationMs"))/1000
-            Text((if(running)"Windows-Skript wird ausgeführt" else "Ausgeführt · Windows-Skript")+" · "+seconds+" s",Modifier.weight(1f),fontSize=12.sp,color=c.onSurfaceVariant)
+            Text((if(running)"Befehl wird ausgeführt" else if(execution.optString("phase")=="failed")"Befehl fehlgeschlagen" else "Befehl beendet")+" · "+seconds+" s",Modifier.weight(1f),fontSize=12.sp,color=c.onSurfaceVariant)
             if(running)CircularProgressIndicator(Modifier.size(13.dp),strokeWidth=1.5.dp,color=c.onSurfaceVariant)
             LineIcon(if(expanded)"back" else "chevron",Modifier.size(14.dp),c.onSurfaceVariant)
         }
@@ -124,11 +209,6 @@ import org.json.JSONObject
             SelectionContainer{Text(execution.optString("script"),Modifier.fillMaxWidth().heightIn(max=280.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(14.dp),fontFamily=FontFamily.Monospace,fontSize=12.sp,lineHeight=19.sp)}
         }}
     }
-}
-
-@Composable private fun Suggestion(number:String,title:String,description:String,onClick:()->Unit){
-    val c=MaterialTheme.colorScheme
-    Surface(onClick=onClick,color=c.surface,shape=RoundedCornerShape(18.dp),border=BorderStroke(1.dp,c.outline.copy(alpha=.3f))){Row(Modifier.fillMaxWidth().padding(17.dp),verticalAlignment=Alignment.CenterVertically){Text(number,color=c.primary,fontSize=11.sp,fontFamily=FontFamily.Monospace);Spacer(Modifier.width(16.dp));Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){Text(title,fontWeight=FontWeight.Medium,fontSize=14.sp);Text(description,color=c.onSurfaceVariant,fontSize=11.sp)};Text("↗",fontSize=19.sp,color=c.onSurfaceVariant)}}
 }
 
 @Composable private fun ThinkingDots(){
@@ -139,14 +219,18 @@ import org.json.JSONObject
     }}
 }
 
-@Composable private fun MessageView(m:Message,isLast:Boolean,canAct:Boolean,onEdit:()->Unit,onRegenerate:()->Unit,onRead:()->Unit,onDownload:(String,String)->Unit,onFileEdit:(String)->Unit,onApprove:(String)->Unit,onRenew:(String)->Unit,onRepair:(String)->Unit){
+@Composable private fun MessageView(model:AppModel,m:Message,isLast:Boolean,canAct:Boolean,onEdit:()->Unit,onRegenerate:()->Unit,onRead:()->Unit,onDownload:(String,String)->Unit,onFileEdit:(String)->Unit,onApprove:(String)->Unit,onRenew:(String)->Unit,onRepair:(String)->Unit){
     val clipboard=LocalClipboardManager.current;val user=m.role=="user";val c=MaterialTheme.colorScheme
     Column(Modifier.widthIn(max=840.dp).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp),horizontalAlignment=if(user)Alignment.End else Alignment.Start){
         if(!user)Row(verticalAlignment=Alignment.CenterVertically){SparkLogo(Modifier.size(18.dp));Spacer(Modifier.width(8.dp));Text(if(m.kind=="sandbox-result")"Sandbox-Ergebnis" else "ADIS KI",fontSize=12.sp,fontWeight=FontWeight.Bold);if(m.model.isNotBlank())Text("  ·  "+m.model,fontSize=10.sp,color=c.onSurfaceVariant)}
-        if(user)Surface(color=c.surfaceVariant,shape=RoundedCornerShape(21.dp,21.dp,5.dp,21.dp),modifier=Modifier.widthIn(max=680.dp)){
+        if(!user)WorkTimeline(m.workSteps)
+        if(!user)m.execution?.takeIf{it.optString("script").isNotBlank()}?.let{ExecutionIndicator(it)}
+        if(user)Surface(color=if(c.background.luminance()<.5f)Color(0xFF0C203C)else c.secondaryContainer,shape=RoundedCornerShape(23.dp),modifier=Modifier.widthIn(max=680.dp)){
             SelectionContainer{Text(m.content,Modifier.padding(16.dp),fontSize=15.sp,lineHeight=23.sp)}
         }else Markdown(m.content)
-        m.artifacts.forEach{file->val name=file.getString("name");Panel{
+        val downloads=m.artifacts.filter{file->file.optString("name").substringAfterLast('.').lowercase() in setOf("apk","zip","exe")}
+        if(downloads.isNotEmpty())BuildDownloads(downloads,canAct,onDownload,onFileEdit)
+        m.artifacts.filterNot{it in downloads}.forEach{file->val name=file.optString("name");if(generatedMediaMime(name)!=null)GeneratedMediaArtifact(model,file,m.generation,onDownload)else Panel{
             Text(name,fontWeight=FontWeight.SemiBold,fontSize=14.sp)
             Text(formatBytes(file.optLong("size")),fontSize=11.sp,color=c.onSurfaceVariant)
             Row{Button(onClick={onDownload("/files/$name",name)}){Text("Speichern")};InstallApkButton(name);if(!name.endsWith(".apk",true)&&!name.endsWith(".exe",true))TextButton(onClick={onFileEdit(name)},enabled=canAct){Text("Mit KI bearbeiten")}}
@@ -163,24 +247,115 @@ import org.json.JSONObject
     }
 }
 
+@Composable private fun BuildDownloads(files:List<JSONObject>,canAct:Boolean,onDownload:(String,String)->Unit,onEdit:(String)->Unit){
+    val c=MaterialTheme.colorScheme
+    val sorted=files.sortedBy{it.optString("name").endsWith(".zip",true)}
+    Surface(color=c.surfaceContainer,shape=RoundedCornerShape(20.dp),border=BorderStroke(1.dp,c.outline.copy(alpha=.45f))){
+        Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            sorted.forEachIndexed{index,file->
+                val name=file.optString("name")
+                val extension=name.substringAfterLast('.').uppercase()
+                if(index>0)HorizontalDivider(color=c.outline.copy(alpha=.4f))
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                    if(extension=="ZIP")LineIcon("folder",Modifier.size(24.dp),c.primary)else SparkLogo(Modifier.size(32.dp))
+                    Column(Modifier.weight(1f)){
+                        Text(name,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
+                        Text(formatBytes(file.optLong("size")),fontSize=12.sp,color=c.onSurfaceVariant)
+                    }
+                }
+                val save={onDownload("/files/$name",name)}
+                if(extension=="ZIP"){
+                    OutlinedButton(onClick=save,modifier=Modifier.fillMaxWidth()){Text("ZIP herunterladen")}
+                    TextButton(onClick={onEdit(name)},enabled=canAct){Text("Mit KI bearbeiten")}
+                }else{
+                    Button(onClick=save,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=c.onSurface,contentColor=c.surface)){
+                        Text("$extension herunterladen")
+                    }
+                    InstallApkButton(name)
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun WorkTimeline(steps:List<JSONObject>){
+    if(steps.isEmpty())return
+    val groups=remember(steps){workGroups(steps)}
+    groups.forEachIndexed { index,group ->
+        key(group.steps.first().optString("id",index.toString())) {
+            WorkReceiptGroup(group.steps)
+            if(group.note.isNotBlank())SelectionContainer{
+                Text(group.note,Modifier.fillMaxWidth(),fontSize=15.sp,lineHeight=23.sp,color=MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+}
+
+@Composable private fun WorkReceiptGroup(steps:List<JSONObject>){
+    val colors=MaterialTheme.colorScheme
+    val clipboard=LocalClipboardManager.current
+    var expanded by remember { mutableStateOf(false) }
+    val running=steps.lastOrNull{it.optString("phase")=="requested"}
+    val started=remember(running){runCatching{java.time.Instant.parse(running?.optString("started")).toEpochMilli()}.getOrNull()}
+    var elapsed by remember(started){mutableLongStateOf(0L)}
+    LaunchedEffect(started){if(started!=null)while(true){elapsed=(System.currentTimeMillis()-started).coerceAtLeast(0L)/1000;delay(1000)}}
+    val failed=steps.count{it.optString("phase")=="failed"}
+    val summary=when{
+        running!=null->running.optString("label")+(if(started!=null)" · $elapsed s" else "")
+        failed>0->"${steps.size} Schritte · $failed fehlgeschlagen"
+        steps.size==1->steps.first().optString("label")+" · erledigt"
+        else->"${steps.size} Arbeitsschritte"
+    }
+    Column(Modifier.fillMaxWidth()){
+        Row(Modifier.fillMaxWidth().clickable{expanded=!expanded}.heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
+            LineIcon("terminal",Modifier.size(16.dp),colors.onSurfaceVariant)
+            Text(summary,Modifier.weight(1f),fontSize=14.sp,color=if(failed>0)colors.error else colors.onSurfaceVariant)
+            if(running!=null)CircularProgressIndicator(Modifier.size(13.dp),strokeWidth=1.5.dp)
+            Icon(if(expanded)Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,if(expanded)"Schritte ausblenden" else "Schritte anzeigen",tint=colors.onSurfaceVariant)
+        }
+        AnimatedVisibility(expanded){
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start=7.dp)){
+                Box(Modifier.width(1.dp).fillMaxHeight().background(colors.outline.copy(alpha=.55f)))
+                Column(Modifier.padding(start=16.dp,end=8.dp,bottom=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    steps.forEach { step ->
+                        val phase=step.optString("phase")
+                        val status=when(phase){"finished"->"Erledigt";"failed"->"Fehler";else->"Läuft"}
+                        val time=step.optLong("durationMs",-1)
+                        Text(step.optString("label")+" · "+status+(if(time>=1000)" · ${time/1000} s" else ""),
+                            fontSize=13.sp,color=if(phase=="failed")colors.error else colors.onSurfaceVariant)
+                        step.optString("detail").takeIf{it.isNotBlank()}?.let{detail->
+                            SelectionContainer{Text(detail,fontSize=12.sp,color=colors.onSurfaceVariant)}
+                            if(phase=="failed")TextButton(onClick={clipboard.setText(AnnotatedString(detail))}){Text("Fehler kopieren")}
+                        }
+                        step.optString("script").takeIf{it.isNotBlank()}?.let{script->
+                            SelectionContainer{Text(script,Modifier.heightIn(max=170.dp).verticalScroll(rememberScrollState()),fontFamily=FontFamily.Monospace,fontSize=12.sp)}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable private fun SandboxApprovalCard(approval:JSONObject,canAct:Boolean,onApprove:(String)->Unit,onRenew:(String)->Unit,onRepair:(String)->Unit){
-    var confirm by remember(approval.getString("id")){mutableStateOf(false)}
+    val approvalId = approval.nonEmptyText("id") ?: return
+    var confirm by remember(approvalId){mutableStateOf(false)}
     val storedStatus=approval.optString("status","pending")
     val expired=try{java.time.Instant.parse(approval.getString("expires")).isBefore(java.time.Instant.now())}catch(_:Exception){false}
     val status=if(storedStatus=="pending"&&expired)"expired" else storedStatus
     Panel{
         Text("Windows-Skript",fontWeight=FontWeight.SemiBold)
         Text(when(status){"completed"->"Ausgeführt. Ergebnis steht im Chat.";"running"->"Ausführung läuft …";"failed","expired","cancelled"->approval.optString("error","Freigabe erneuern und erneut prüfen.");else->"Vorbereitet. Wird erst nach deiner Freigabe ausgeführt."},fontSize=12.sp)
-        if(status=="pending")OutlinedButton(onClick={confirm=true},enabled=canAct){Text("Skript prüfen und freigeben")}
-        if(status=="failed")OutlinedButton(onClick={onRepair(approval.getString("id"))},enabled=canAct){Text("KI korrigieren lassen")}
-        if(status in listOf("expired","cancelled"))OutlinedButton(onClick={onRenew(approval.getString("id"))},enabled=canAct){Text("Freigabe erneuern")}
+        if(status=="pending"&&approval.nonEmptyText("script")!=null&&!approval.has("error"))OutlinedButton(onClick={confirm=true},enabled=canAct){Text("Skript prüfen und freigeben")}
+        if(status=="failed")OutlinedButton(onClick={onRepair(approvalId)},enabled=canAct){Text("KI korrigieren lassen")}
+        if(status in listOf("expired","cancelled"))OutlinedButton(onClick={onRenew(approvalId)},enabled=canAct){Text("Freigabe erneuern")}
     }
     if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Windows-Code ausführen?")},text={Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        Text("Hyper-V · kein Netzwerk · 2 GiB RAM · "+(if(approval.optString("runner")=="windows_sandbox")"Windows Sandbox" else "Container · 2 CPUs")+" · maximal 15 Minuten plus Start",fontSize=12.sp)
+        Text("Hyper-V · kein Netzwerk · "+(if(approval.optString("runner")=="windows_sandbox")"Windows Sandbox · 8,5 GiB RAM" else "Container · 4 GiB RAM · 2 CPUs")+" · maximal 15 Minuten plus Start",fontSize=12.sp)
         Text("Sprache: "+approval.optString("language","powershell")+" · bis 920 MiB pro Datei",fontSize=12.sp)
         Text("Eingabedateien: "+(approval.optJSONArray("inputFiles")?.let{a->(0 until a.length()).joinToString(", "){a.getString(it)}}?.ifBlank{"Keine"}?:"Keine"),fontSize=12.sp)
-        Text(approval.getString("script"),fontFamily=FontFamily.Monospace,fontSize=12.sp)
-    }},confirmButton={TextButton(onClick={confirm=false;onApprove(approval.getString("id"))}){Text("Ausführung erlauben")}},dismissButton={TextButton(onClick={confirm=false}){Text("Abbrechen")}})
+        Text(approval.optString("script"),fontFamily=FontFamily.Monospace,fontSize=12.sp)
+    }},confirmButton={TextButton(onClick={confirm=false;onApprove(approvalId)}){Text("Ausführung erlauben")}},dismissButton={TextButton(onClick={confirm=false}){Text("Abbrechen")}})
 }
 
 @Composable fun Markdown(text:String){

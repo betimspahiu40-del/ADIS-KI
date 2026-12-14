@@ -1,4 +1,4 @@
-param([switch]$NoPopup)
+﻿param([switch]$NoPopup)
 . (Join-Path $PSScriptRoot 'Common.ps1')
 $states=[ordered]@{};$started=Get-Date
 $statusFile=Join-Path $DataRoot 'startup-status.json'
@@ -32,13 +32,13 @@ try{
     }
     if($vpn.BackendState -ne 'Running'){throw 'Tailscale ist noch nicht verbunden.'}
     $states.tailscale='ready';Save-Status 'starting'
-    try{$engine=(& docker.exe info --format '{{.OSType}}' 2>$null | Out-String).Trim()}catch{$engine=''}
+    try{$engine=(& docker.exe version --format '{{.Server.Os}}' 2>$null | Out-String).Trim()}catch{$engine=''}
     if(-not $engine){
         $docker=Get-Command docker.exe -ErrorAction Stop
         $process=Start-Process -FilePath $docker.Source -ArgumentList @('desktop','start','--detach') -WindowStyle Hidden -PassThru
         if(-not $process.WaitForExit(60000)){throw 'Docker Desktop startet noch. Nach der Anmeldung erneut probieren.'}
         for($i=0;$i -lt 60;$i++){
-            try{$engine=(& docker.exe info --format '{{.OSType}}' 2>$null | Out-String).Trim()}catch{$engine=''}
+            try{$engine=(& docker.exe version --format '{{.Server.Os}}' 2>$null | Out-String).Trim()}catch{$engine=''}
             if($engine){break};Start-Sleep -Seconds 1
         }
     }

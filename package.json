@@ -1,7 +1,7 @@
 {
   "name": "adis-ki-desktop",
   "productName": "ADIS KI Desktop",
-  "version": "0.4.0",
+  "version": "0.6.10",
   "private": true,
   "type": "module",
   "description": "ADIS Coding Workspace for Windows with a local Rust runner and the shared ADIS backend",
@@ -36,16 +36,20 @@
     "@xterm/xterm": "6.0.0",
     "codemirror": "6.0.2",
     "lucide-react": "1.69.0",
+    "qrcode": "1.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "10.1.0",
+    "yauzl": "3.4.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
     "@types/node": "24.10.0",
+    "@types/qrcode": "1.5.6",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
+    "@types/yauzl": "3.4.0",
     "@vitejs/plugin-react": "6.2.1",
     "electron": "45.2.3",
     "electron-builder": "26.18.0",
@@ -86,6 +90,10 @@
       {
         "from": "resources/plugins",
         "to": "plugins"
+      },
+      {
+        "from": "resources/speech-worker.ps1",
+        "to": "speech-worker.ps1"
       }
     ],
     "win": {

@@ -15,10 +15,16 @@ public final class PairingService {
     public PairingService(Store store,String master){this.store=store;this.secret=master.getBytes(StandardCharsets.UTF_8);}
     public List<Object> devices(){return store.read(root->Json.list(root.get("deviceTokens")).stream().map(Json::map).map(device->(Object)Json.obj("id",device.get("id"),"label",device.get("label"),"created",device.get("created"),"expires",device.get("expires"))).toList());}
     public void revoke(String value){String id=UUID.fromString(value).toString();store.change(root->{var devices=Json.list(root.get("deviceTokens"));if(!devices.removeIf(item->id.equals(Json.map(item).get("id"))))throw new NoSuchElementException();Json.list(root.get("pairingGrants")).removeIf(item->id.equals(Json.map(item).get("deviceId")));return null;});}
-    public Map<String,Object> issue(){
+    public Map<String,Object> issue(){return issue(Duration.ofDays(7),false);}
+    public Map<String,Object> issueMobile(){return issue(Duration.ofMinutes(5),true);}
+    private Map<String,Object> issue(Duration validity,boolean mobile){
         byte[] bytes=new byte[32];new SecureRandom().nextBytes(bytes);String code=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        String expires=Instant.now().plus(Duration.ofDays(7)).toString(),id=Store.id();
-        store.change(root->{var grants=Json.list(root.computeIfAbsent("pairingGrants",key->new ArrayList<>()));grants.removeIf(value->Instant.parse(Json.str(Json.map(value),"expires",Instant.EPOCH.toString())).isBefore(Instant.now()));if(grants.size()>=16)throw new IllegalArgumentException("Zu viele offene Kopplungen");grants.add(Json.obj("id",id,"hash",hash(code),"expires",expires));return null;});
+        String expires=Instant.now().plus(validity).toString(),id=Store.id();
+        store.change(root->{var grants=Json.list(root.computeIfAbsent("pairingGrants",key->new ArrayList<>()));grants.removeIf(value->{
+            var old=Json.map(value);
+            return Instant.parse(Json.str(old,"expires",Instant.EPOCH.toString())).isBefore(Instant.now())
+                ||(mobile&&Json.bool(old,"mobile",false)&&!old.containsKey("installationId"));
+        });if(grants.size()>=16)throw new IllegalArgumentException("Zu viele offene Kopplungen");grants.add(Json.obj("id",id,"hash",hash(code),"expires",expires,"mobile",mobile));return null;});
         return Json.obj("id",id,"code",code,"expires",expires);
     }
     public boolean authorized(String credential){

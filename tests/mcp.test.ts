@@ -1,4 +1,4 @@
-import { it, expect } from "vitest";
+import { it, expect, vi } from "vitest";
 import { Extensions } from "../src/main/extensions";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
@@ -17,6 +17,14 @@ it("negotiates real stdio, tool permissions, resources and prompts", async () =>
   try {
     const description = await ext.connect(c);
     expect(description.tools[0].name).toBe("echo");
+    const listing = vi.spyOn(ext.clients.get(c.id)!, "listTools");
+    expect(await ext.describe(c.id)).toBe(description);
+    expect(await ext.describe(c.id)).toBe(description);
+    expect(listing).not.toHaveBeenCalled();
+    expect(ext.matches(c)).toBe(true);
+    expect(ext.matches({ ...c, args: ["different-server"] })).toBe(false);
+    await ext.describe(c.id, true);
+    expect(listing).toHaveBeenCalledTimes(1);
     expect(description.resources[0].uri).toBe("adis-test://readme");
     const stopped = new AbortController();
     stopped.abort();

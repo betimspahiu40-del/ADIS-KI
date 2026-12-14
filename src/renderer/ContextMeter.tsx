@@ -22,6 +22,7 @@ export function ContextMeter({ value, capacity }: { value?: ContextUsage; capaci
     {open && <section className="context-popover" role="dialog" aria-label="Kontextnutzung">
       <div className="context-heading"><strong>Kontext</strong><span>{value?.phase === "compacting" ? "Wird komprimiert …" : "Automatisch verwaltet"}</span></div>
       <div className="context-total">{value ? number(value.usedTokens) : "—"}<small> / {number(value?.capacityTokens || capacity || 0)} Tokens</small></div>
+      {!!value && !!capacity && capacity !== value.capacityTokens && <p>Aktuelle Einstellung für neue Anfragen · {number(capacity)} Tokens</p>}
       <p>{value ? `${value.estimated ? "Geschätzte" : "Vom Modell gemeldete"} Nutzung · ${percent.toLocaleString("de-DE")}%` : "Die Nutzung wird bei der nächsten Antwort ermittelt."}</p>
       <div className="context-policy"><span className="context-policy-dot" />Bei 90% wird automatisch komprimiert.</div>
       <p>Der vollständige Chat bleibt erhalten. Frühere Details kann die KI gezielt nachlesen. STOPP bleibt jederzeit verfügbar.</p>

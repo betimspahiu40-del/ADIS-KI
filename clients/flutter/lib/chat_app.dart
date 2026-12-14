@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
 import 'backend.dart';
+import 'work_receipts.dart';
 import 'platform.dart';
 
 class AdisApp extends StatelessWidget {
@@ -44,6 +45,8 @@ class _ChatHomeState extends State<ChatHome> {
   late final CredentialVault storage = widget.vault ?? CredentialVault();
   Backend? backend;
   List<dynamic> chats = [], messages = [], models = [], attachments = [];
+  final transcript = ScrollController();
+  final liveSteps = <String, Map<String, dynamic>>{};
   String? chat;
   String model = '',
       partial = '',
@@ -244,7 +247,7 @@ class _ChatHomeState extends State<ChatHome> {
     if (mounted) {
       setState(() {
         chat = id;
-        messages = c['messages'];
+        messages = visibleTranscript(c['messages'] as List);
         usage = c['contextUsage'];
         partial = '';
       });
@@ -400,6 +403,8 @@ class _ChatHomeState extends State<ChatHome> {
       busy = true;
       partial = '';
       activity = 'Auftrag wird vorbereitet …';
+      usage = null;
+      liveSteps.clear();
       messages = [
         ...messages,
         {'role': 'user', 'content': text},
@@ -449,13 +454,30 @@ class _ChatHomeState extends State<ChatHome> {
   Future<void> consume(String path, Map<String, dynamic> body) async {
     var completed = false;
     String? error;
+    String? executionStarted;
+    body.putIfAbsent('requestId', () => const Uuid().v4());
+    followTranscript(force: true);
     await for (final event in backend!.stream(path, body)) {
       if (!mounted) return;
       setState(() {
         partial += event['delta'] ?? '';
         activity = event['activity'] ?? activity;
         usage = event['contextUsage'] ?? usage;
+        if (event['execution'] case final Map execution) {
+          executionStarted ??= DateTime.now().toUtc().toIso8601String();
+          liveSteps['sandbox-execution'] = executionStep(
+            execution,
+            started: executionStarted,
+          );
+          if (event['activity'] == null) activity = '';
+        }
+        final step = event['workStep'];
+        if (step is Map<String, dynamic> && step['id'] is String) {
+          liveSteps[step['id']] = step;
+          if (liveSteps.length > 16) liveSteps.remove(liveSteps.keys.first);
+        }
       });
+      followTranscript();
       if (event['notice'] != null) note(event['notice']);
       if (event['error'] != null) error = event['error'];
       if (event['done'] == true) completed = true;
@@ -484,14 +506,20 @@ class _ChatHomeState extends State<ChatHome> {
   }
 
   Future<void> download(String name) async {
-    final location = await getSaveLocation(suggestedName: name);
-    if (location == null) return;
+    if (name.isEmpty ||
+        name.contains('/') ||
+        name.contains('\\') ||
+        name == '..') {
+      throw const FormatException('Ungültiger Dateiname');
+    }
+    final location = kIsWeb ? null : await getSaveLocation(suggestedName: name);
+    if (!kIsWeb && location == null) return;
     final bytes = await backend!.bytes('/files/${Uri.encodeComponent(name)}');
     await XFile.fromData(
       Uint8List.fromList(bytes),
       name: name,
-    ).saveTo(location.path);
-    note('Datei gespeichert');
+    ).saveTo(location?.path ?? name);
+    note(kIsWeb ? 'Download gestartet' : 'Datei gespeichert');
   }
 
   Future<void> upload() async {
@@ -562,12 +590,23 @@ class _ChatHomeState extends State<ChatHome> {
         ],
       ),
     );
-    if (yes != true) return;
-    setState(() => busy = true);
+    if (yes != true || !mounted || busy) return;
+    setState(() {
+      busy = true;
+      partial = '';
+      activity = 'Skript wird vorbereitet …';
+      liveSteps.clear();
+    });
     try {
       await consume('/chats/$chat/sandbox/stream', {'approvalId': a['id']});
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted)
+        setState(() {
+          busy = false;
+          partial = '';
+          activity = '';
+          liveSteps.clear();
+        });
       await openChat(chat!);
     }
   }
@@ -577,6 +616,7 @@ class _ChatHomeState extends State<ChatHome> {
     polling = false;
     workspace?.stop();
     backend?.close();
+    transcript.dispose();
     input.dispose();
     super.dispose();
   }
@@ -722,8 +762,8 @@ class _ChatHomeState extends State<ChatHome> {
       padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
         color: m['role'] == 'user'
-            ? const Color(0xff222a33)
-            : const Color(0xff171a20),
+            ? const Color(0xff0c203c)
+            : Colors.transparent,
         borderRadius: BorderRadius.circular(24),
       ),
       child: Column(
@@ -739,6 +779,15 @@ class _ChatHomeState extends State<ChatHome> {
                   fontWeight: FontWeight.bold,
                 ),
               ),
+            ),
+          if ((m['workSteps'] as List? ?? []).isNotEmpty ||
+              m['execution'] is Map)
+            WorkReceipts(
+              steps: [
+                ...(m['workSteps'] as List? ?? []).cast<Map<String, dynamic>>(),
+                if (m['execution'] case final Map execution)
+                  executionStep(execution),
+              ],
             ),
           MarkdownBody(
             styleSheet: MarkdownStyleSheet(
@@ -800,19 +849,28 @@ class _ChatHomeState extends State<ChatHome> {
               }
             },
           ),
-          for (final f in m['artifacts'] ?? [])
-            OutlinedButton.icon(
-              onPressed: () => guarded(() => download(f['name'])),
-              icon: const Icon(Icons.download),
-              label: Text(f['name']),
+          if (m['activity'] case final String text when text.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: Text(text, style: const TextStyle(color: Colors.white70)),
+            ),
+          if ((m['artifacts'] as List? ?? []).isNotEmpty)
+            ResultFiles(
+              files: (m['artifacts'] as List).cast<Map<String, dynamic>>(),
+              onSave: (name) => guarded(() => download(name)),
             ),
           if (!localDesktop)
             for (final a in m['approvals'] ?? [])
-              if (a['status'] != 'completed')
+              if (a['status'] == 'pending')
                 OutlinedButton.icon(
                   onPressed: busy ? null : () => guarded(() => sandbox(a)),
                   icon: const Icon(Icons.terminal),
-                  label: Text(a['error'] ?? 'Sandbox-Skript prüfen'),
+                  label: const Text('Sandbox-Skript prüfen'),
+                )
+              else if (a['status'] == 'failed' && a['error'] is String)
+                SelectableText(
+                  a['error'],
+                  style: const TextStyle(color: Colors.redAccent),
                 ),
           if ((m['sources'] as List? ?? []).isNotEmpty)
             ExpansionTile(
@@ -829,6 +887,21 @@ class _ChatHomeState extends State<ChatHome> {
       ),
     ),
   );
+  void followTranscript({bool force = false}) {
+    if (!force &&
+        transcript.hasClients &&
+        transcript.position.extentAfter > 96) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          transcript.hasClients &&
+          !transcript.position.isScrollingNotifier.value) {
+        transcript.jumpTo(transcript.position.maxScrollExtent);
+      }
+    });
+  }
+
   Widget conversation() => Expanded(
     child: messages.isEmpty && !busy
         ? Center(
@@ -868,13 +941,16 @@ class _ChatHomeState extends State<ChatHome> {
             ),
           )
         : ListView(
+            controller: transcript,
             padding: const EdgeInsets.all(24),
             children: [
               for (final m in messages) bubble(Map.from(m)),
               if (busy)
                 bubble({
                   'role': 'assistant',
-                  'content': partial.isEmpty ? activity : partial,
+                  'content': partial,
+                  'activity': activity,
+                  'workSteps': liveSteps.values.toList(),
                 }),
             ],
           ),

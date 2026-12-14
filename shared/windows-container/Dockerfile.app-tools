@@ -1,0 +1,9 @@
+# escape=`
+FROM adis-builder:0.1.14
+USER ContainerAdministrator
+SHELL ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+COPY tools/ C:/tools/
+COPY wheels/ C:/app-tool-wheels/
+RUN $ErrorActionPreference='Stop'; C:\tools\python\python.exe -m pip install --no-cache-dir --no-index --find-links C:\app-tool-wheels -r C:\tools\requirements.txt; if($LASTEXITCODE -ne 0){throw 'Python tools install failed'}
+ENV PATH="C:\tools\node;C:\tools\python;C:\tools\python\Scripts;C:\tools\jdk\bin;C:\tools\android\build-tools\35.0.0;C:\tools\gradle\bin;C:\Program Files\dotnet;C:\Windows\system32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0"
+USER ContainerUser

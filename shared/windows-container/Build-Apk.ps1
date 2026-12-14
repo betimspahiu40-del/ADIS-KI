@@ -1,15 +1,23 @@
-param([Parameter(Mandatory=$true)][string]$Project,[string]$Output='C:\job\output\app.apk')
+﻿param([Parameter(Mandatory=$true)][string]$Project,[string]$Output='C:\job\output\app.apk',[string]$SourceName='')
 $ErrorActionPreference='Stop'
 $projectFull=[IO.Path]::GetFullPath($Project)
 if(-not $projectFull.StartsWith('C:\job\',[StringComparison]::OrdinalIgnoreCase)){throw 'Projekt muss unter C:\job liegen.'}
 if(-not ([IO.Path]::GetFullPath($Output)).StartsWith('C:\job\output\',[StringComparison]::OrdinalIgnoreCase)){throw 'APK-Ausgabe muss in C:\job\output liegen.'}
 Push-Location $projectFull
 try{
-    if(Test-Path -LiteralPath 'build.gradle.kts' -PathType Leaf){
-        & gradle.bat assembleDebug --offline --no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx768m -Dfile.encoding=UTF-8'
+    if((Test-Path -LiteralPath 'build.gradle.kts' -PathType Leaf) -or (Test-Path -LiteralPath 'build.gradle' -PathType Leaf)){
+        $appModule=(Test-Path -LiteralPath 'app\build.gradle.kts' -PathType Leaf) -or (Test-Path -LiteralPath 'app\build.gradle' -PathType Leaf)
+        $task=if($appModule){':app:assembleDebug'}else{'assembleDebug'}
+        & gradle.bat $task --offline --no-daemon --console=plain --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx1536m -Dfile.encoding=UTF-8' '-Pandroid.aapt2FromMavenOverride=C:\tools\android\build-tools\35.0.0\aapt2.exe'
         if($LASTEXITCODE -ne 0){throw 'Gradle-Build fehlgeschlagen. Offline sind nur vorinstallierte Abhängigkeiten verfügbar.'}
-        $apk=Get-ChildItem -LiteralPath $projectFull -Filter '*debug.apk' -Recurse | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if(-not $apk){throw 'Gradle hat kein Debug-APK erzeugt.'};Copy-Item -LiteralPath $apk.FullName -Destination $Output -Force;& C:\tools\Archive-Project.ps1 -Project $projectFull;return
+        $apkRoot=if($appModule){Join-Path $projectFull 'app\build\outputs\apk\debug'}else{Join-Path $projectFull 'build\outputs\apk\debug'}
+        $apks=@(Get-ChildItem -LiteralPath $apkRoot -Filter '*debug.apk' -File -ErrorAction SilentlyContinue)
+        if($apks.Count -eq 0){throw 'Gradle hat im tatsächlichen Debug-Ausgabeordner keine APK erzeugt.'}
+        if($apks.Count -ne 1){throw 'Mehrere Debug-APKs vorhanden; gewünschte ABI/Variante ausdrücklich auswählen.'}
+        Copy-Item -LiteralPath $apks[0].FullName -Destination $Output -Force
+        & C:\tools\android\build-tools\35.0.0\apksigner.bat verify --verbose $Output
+        if($LASTEXITCODE -ne 0){throw 'Gradle-APK-Signaturprüfung fehlgeschlagen.'}
+        & C:\tools\Archive-Project.ps1 -Project $projectFull -Name $SourceName;return
     }
     $build=Join-Path $projectFull 'build-adis';New-Item -ItemType Directory -Path $build,(Join-Path $build 'classes'),(Join-Path $build 'dex') -Force | Out-Null
     $android='C:\tools\android\platforms\android-35\android.jar'
@@ -33,5 +41,5 @@ try{
     & "$bt\apksigner.bat" sign --ks $keystore --ks-pass pass:android --out $Output $aligned;if($LASTEXITCODE -ne 0){throw 'APK-Signatur fehlgeschlagen.'}
     & "$bt\apksigner.bat" verify --verbose $Output;if($LASTEXITCODE -ne 0){throw 'APK-Prüfung fehlgeschlagen.'}
     Get-FileHash -LiteralPath $Output -Algorithm SHA256
-    & C:\tools\Archive-Project.ps1 -Project $projectFull
+    & C:\tools\Archive-Project.ps1 -Project $projectFull -Name $SourceName
 }finally{Pop-Location}

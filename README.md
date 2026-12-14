@@ -1,34 +1,53 @@
 # ADIS KI
-I DO THIS ON GERMAN THE TEXT ENGLISH VERSION COMMING SOON
-Privates Quellrepository für ADIS KI Desktop, den Flutter-Client und das gemeinsame Backend.
 
-| Verzeichnis | Inhalt |
-|---|---|
-| `src`, `crates`, `resources` | Windows Desktop 0.4.0: Electron, React, TypeScript und Rust |
-| `clients/flutter` | Web, Linux, iOS/iPadOS und macOS, Version 0.4.0 |
-| `shared/android-app` | Bestehende native Android-App 0.1.8 |
-| `shared/backend` | Java-17-Backend mit Ollama, Dateien, Kontext und Werkzeugen |
-| `shared/scripts`, `shared/windows-container` | Lokales Windows-Setup und Container-/Sandbox-Buildwerkzeuge |
+A local-first AI workspace for Android, Windows, Linux and the web. Use the same backend for conversations, voice, file tools and isolated application builds.
 
-Enthalten: `/fast`, `/fastdai`, einmaliger Blitzmodus, Leicht/Mittel/Hoch/Ultra und gebündelte Dateiaktionen. Schnellprofile garantieren weder doppelte Geschwindigkeit noch fehlerfreie Modellantworten.
+[Download releases](https://github.com/betimspahiu40-del/ADIS-KI/releases) · [What's changed](docs/RELEASE.md) · [Apple builds](docs/CODEMAGIC.md)
 
-## Apple mit Codemagic
+## Choose a client
 
-`codemagic.yaml` liegt direkt im Repository-Stamm. In Codemagic dieses Repository und Branch **main** auswählen, anschließend den YAML-Workflow **apple-preview** verwenden. Er baut auf macOS iOS ohne Signierung und macOS-Pakete mit expliziter Kennzeichnung als unsigniert. Das Ergebnis ist noch keine auf beliebigen iPhones installierbare IPA.
+| Platform | Package | Source |
+| --- | --- | --- |
+| Android | Regular APK for a new installation. Use **Handyupdate** only to update the matching existing package. | `shared/android-app` |
+| Windows x64 | Desktop installer or portable executable, with a local Rust tool runner | `src`, `crates`, `resources` |
+| Linux x64 | Extract the whole Flutter bundle and run `adis_ki` alongside its libraries and data | `clients/flutter` |
+| Web | Static Flutter build with locally packaged rendering assets | `clients/flutter` |
+| Admin Controll | Windows companion for local Windows Sandbox and container sessions | `shared/admin-controll` |
 
-Für eine signierte IPA ist **ios-signed** vorbereitet. Dafür müssen Apple-Zertifikate/Provisionierung und die geheime Codemagic-Gruppe `adis_apple_signing` eingerichtet sein. Details: [docs/CODEMAGIC.md](docs/CODEMAGIC.md). Es wird kein bereits erfolgreicher Apple-Build behauptet.
+The repository includes the Java 17 backend, client source and build tools. Model weights, private chats, personal pairing data and signing keys stay on your machine. GitHub's automatically generated source archives do not include the application packages.
 
-## Lokal bauen
+## Get started
 
-- Windows Desktop: Node und Rust bereitstellen; `npm ci`, `npm run runner:build`, `npm run build`, `npm run package`.
-- Flutter: Flutter 3.50.0; `cd clients/flutter`, `flutter pub get`, `flutter analyze`, `flutter test`. Danach `flutter build web --release --no-web-resources-cdn` oder auf Linux `flutter build linux --release`.
-- Backend: JDK 17; `sh shared/backend/build.sh test` oder das Windows-Skript `shared/scripts/windows/Build-Backend.ps1` verwenden.
-- Android: JDK 17 und Android SDK; im Verzeichnis `shared/android-app` `./gradlew assembleDebug` ausführen. Eigene Signierung separat einrichten.
+1. Set up Java 17 and a compatible model runtime. On Windows, run `shared/SETUP-ADIS-KI.cmd` from the extracted source tree. Check `shared/config/server.example.json` before customizing server settings. Start the server with `shared/START-ADIS-KI.cmd`.
+2. Connect Desktop to your local ADIS KI project. The server and credentials are managed separately from chat settings. A disconnected client retries when the backend becomes reachable again.
+3. For a new Android installation, enable the private HTTPS connection on the backend, open Desktop settings and scan the temporary **backend** QR code on the phone. This is separate from Phone Connect, which lets a paired device follow desktop work. Keep pairing codes private.
+4. Start a chat. Set the model, context window and custom system prompt in chat settings. Larger context windows require additional memory. A local server still needs power, a working network route and a running model.
 
-Die Clients benötigen das laufende Backend und ein geeignetes Ollama-Modell. Desktop-Werkzeuge laufen lokal; Android/Web verwenden Backend-Workspace und vorhandene Container-/Sandbox-Werkzeuge. Linux unterstützt lokale Projektdateien und freigegebene Shell-Aufträge; Windows-MCP/Computer-Use ist dort nicht portiert.
+Build jobs require the corresponding isolated build tools. Android UI checks additionally require a configured test emulator. Check the command status, test report and actual downloadable files before relying on any generated app.
 
-## Private Daten
+## Build and test
 
-Dieses Repository enthält **keine** persönliche APK, Kopplungsassets, Zugriffstokens, Zertifikatschlüssel, Chats, lokale Einstellungen, Test-Screenshots oder alte lokale Git-Historie. Verbindung und Signierung werden auf dem jeweiligen Gerät bzw. im CI-Konto eingerichtet. Keine Geheimnisse einchecken.
+Run commands in the directory in the first column. Use the Gradle wrapper for Android and the pinned dependency files for the other clients.
 
-Der Quellstand wurde lokal unter Windows, Android und Linux geprüft. Die tatsächliche Ausführung in Codemagic sowie signierte Apple-Releases stehen noch aus. Die Veröffentlichung selbst startet keinen kostenpflichtigen Apple-Build.
+| Directory | Commands |
+| --- | --- |
+| Repository root on Windows | `npm ci`, `npm run runner:build`, `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`, `npm run package` |
+| `shared` | `TEST-BACKEND.cmd` on Windows or `sh backend/build.sh test` with a JDK 17 toolchain |
+| `shared/android-app` | `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleDebug` or `gradlew.bat` on Windows |
+| `clients/flutter` | `flutter pub get`, `flutter analyze`, `flutter test`, then `flutter build web --release --no-web-resources-cdn` or `flutter build linux --release` on Linux |
+| `shared/admin-controll` | Install .NET 10 and Go, then run `dotnet publish -c Release -r win-x64` on Windows. The embedded sandbox SSH package is optional. |
+
+The Windows desktop build also needs Rust and the Windows native build toolchain. The Android release task produces a package that must be signed with your own trusted key. The Apple workflows need macOS and separate signing credentials. See [Codemagic](docs/CODEMAGIC.md) for details.
+
+## Release archive
+
+- [Android through 0.1.26](https://github.com/betimspahiu40-del/ADIS-KI/releases/tag/archive-android-0.1.0-0.1.26) includes a build index with package names and signing information.
+- [Windows through 0.6.9](https://github.com/betimspahiu40-del/ADIS-KI/releases/tag/archive-desktop-0.1.0-0.6.9) contains installers and portable builds.
+- [Linux, web and companion builds](https://github.com/betimspahiu40-del/ADIS-KI/releases/tag/archive-platforms-2026-12-12) includes backend and Admin Controll builds.
+
+Use the current release for everyday use. Older builds are archived for comparison and may contain known bugs. Files marked `sanitized` have had bundled personal connection settings removed and were signed again. Compare file hashes against the corresponding release checksums.
+
+## License
+
+See [LICENSE](LICENSE) and [third-party notices](resources/THIRD-PARTY-NOTICES.txt). External model weights and development tools have separate terms.
+

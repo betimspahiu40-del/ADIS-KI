@@ -34,3 +34,14 @@ playwright-report/
 !.env.example
 local.env
 shared/config/server.json
+
+**/bin/
+**/obj/
+**/*.gguf
+**/*.safetensors
+**/local-runtime.json
+**/connection.json
+**/.idea/
+**/.dart_tool/
+**/.flutter-plugins-dependencies
+**/artifacts/

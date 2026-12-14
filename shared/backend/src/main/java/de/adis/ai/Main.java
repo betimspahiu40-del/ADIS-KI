@@ -16,7 +16,7 @@ public final class Main {
             try{Files.setPosixFilePermissions(tokenFile,PosixFilePermissions.fromString("rw-------"));}catch(UnsupportedOperationException ignored){}
         }
         Server server=new Server(config,data,token);Runtime.getRuntime().addShutdownHook(new Thread(server::close));server.start();
-        System.out.println("ADIS KI 0.1.6 bereit auf "+Json.str(config,"bind","127.0.0.1")+":"+server.port());
+        System.out.println("ADIS KI 0.1.18 bereit auf "+Json.str(config,"bind","127.0.0.1")+":"+server.port());
         System.out.println("Token-Datei: "+tokenFile+" (nicht öffentlich teilen)");
     }
 }

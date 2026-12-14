@@ -5,15 +5,34 @@ import java.util.*;
 /** Bounded model context; original execution results remain available to UI/audit. */
 final class DesktopModelContext {
     private DesktopModelContext(){}
+    static String projectName(String source){
+        try{return PhoneConnect.clip(Json.str(Json.map(Json.read(source)),"project","Desktop"),80);}
+        catch(IllegalArgumentException ignored){return "Desktop";}
+    }
+    static String projectPrompt(String source){
+        try{return PhoneConnect.clip(Json.str(Json.map(Json.read(source)),"systemPrompt","").strip(),8000);}
+        catch(IllegalArgumentException ignored){return "";}
+    }
+    static String workspacePath(String source){
+        try{return Json.str(Json.map(Json.read(source)),"workspacePath","");}
+        catch(IllegalArgumentException ignored){return "";}
+    }
     static String project(String source){
         try{var p=new LinkedHashMap<>(Json.map(Json.read(source)));
-            for(Object server:Json.list(p.get("mcp")))if(server instanceof Map<?,?>){var c=Json.map(server);var tools=new ArrayList<Object>();
-                for(Object item:Json.list(c.get("tools"))){if(item instanceof Map<?,?>){var t=Json.map(item);tools.add(Json.obj("name",t.get("name"),"description",shortText(Json.str(t,"description",""),60)));}else tools.add(item);}c.put("tools",tools);
-            }return Json.write(p);
+            p.remove("systemPrompt");
+            // The tool catalog can be loaded on demand. Keep server identities and project rules.
+            for(Object server:Json.list(p.get("mcp")))if(server instanceof Map<?,?>)Json.map(server).remove("tools");
+            return Json.write(p);
         }catch(IllegalArgumentException e){return source;}
     }
     static Map<String,Object> toolResult(Map<String,Object> request,Map<String,Object> original){
         String action=Json.str(request,"action","");var a=Json.map(request.get("arguments"));var out=new LinkedHashMap<>(original);
+        String error=Json.str(original,"output","");
+        if(!Json.bool(original,"ok",false)&&(action.startsWith("mouse.")||action.startsWith("keyboard.")||
+                Set.of("screenshot.capture","ui.inspect","window.focus").contains(action))&&
+                (error.contains("nicht freigegeben")||error.contains("Sitzung zuerst freigeben")||error.contains("Keine aktive Computer"))){
+            out.put("next","Computer Use öffnen, Fenster auswählen anklicken, Quelle wählen und Freigabe bestätigen. Bis zur Freigabe keine Eingabe wiederholen.");
+        }
         if(action.equals("mcp.connect")&&Json.bool(original,"ok",false)){
             out.put("output",Json.write(Json.obj("ok",true,"connected",true,"server",a.getOrDefault("server",a.getOrDefault("id",a.get("name"))),"next","mcp.list liefert Server-ID und freigegebene Werkzeugnamen. Danach mcp.describe mit genau einem name für das tatsächliche Schema verwenden.")));return out;
         }

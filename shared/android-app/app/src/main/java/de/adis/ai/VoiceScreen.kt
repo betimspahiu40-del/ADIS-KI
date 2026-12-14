@@ -58,7 +58,7 @@ import kotlin.math.*
     }
     fun startListening(){if(enabled&&!muted&&!ending&&turn?.isActive!=true){
         if(recognizer==null){status="Kein Spracherkennungsdienst installiert";enabled=false}
-        else try{recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE,"de-DE").putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,false).putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1).putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true))}catch(e:Exception){status=e.message?:"Mikrofon nicht verfügbar"}
+        else try{recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE,java.util.Locale.getDefault().toLanguageTag()).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,false).putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1).putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true))}catch(e:Exception){status=e.message?:"Mikrofon nicht verfügbar"}
     }}
     val finish:()->Unit={if(!ending){ending=true;enabled=false;listenJob?.cancel();recognizer?.cancel();turn?.cancel();if(model.state.streaming)model.cancel();speech.stop();status="Bis bald …";scope.launch{try{withTimeout(5000){speech.say(model.connection,"Tschüss! Bis bald."){speaking=it}}}catch(_:Exception){}finally{onDismiss()}}}}
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->if(granted){enabled=true;startListening()}else status="Mikrofonfreigabe fehlt. Über die Mikrofontaste erneut erlauben."}
@@ -87,7 +87,6 @@ import kotlin.math.*
         onDispose{enabled=false;listenJob?.cancel();turn?.cancel();recognizer?.cancel();recognizer?.destroy();speech.stop()}
     }
     LaunchedEffect(Unit){
-        try{speech.prepare(model.connection)}catch(_:Exception){}
         if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){enabled=true;startListening()}else permission.launch(Manifest.permission.RECORD_AUDIO)
     }
     Dialog(onDismissRequest=finish,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
@@ -98,7 +97,7 @@ import kotlin.math.*
                 Spacer(Modifier.height(10.dp));Text("Wir können reden.",color=Color.White,fontSize=25.sp,fontWeight=FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f));LiquidVoiceOrb(speaking,listening,rms)
                 Spacer(Modifier.height(42.dp));Text(status,color=Color(0xFFE5EDF5),fontSize=17.sp)
-                Spacer(Modifier.height(12.dp));Text("Lokale Piper-Stimme · Thorsten\nSpracherkennung durch Android",color=Color(0xFF8393A6),fontSize=11.sp,lineHeight=18.sp)
+                Spacer(Modifier.height(12.dp));Text("Lokale Piper-Stimme\nSpracherkennung durch Android",color=Color(0xFF8393A6),fontSize=11.sp,lineHeight=18.sp)
                 if((speaking||model.state.streaming)&&!ending)TextButton(onClick={turn?.cancel();turn=null;if(model.state.streaming)model.cancel();speech.stop();enabled=true;muted=false;scope.launch{delay(500);startListening()}}){Text("Unterbrechen",color=Color(0xFF80EACF))}
                 Spacer(Modifier.weight(1f))
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){

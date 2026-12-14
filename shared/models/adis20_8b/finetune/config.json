@@ -1,0 +1,20 @@
+{
+  "name": "Adis20-8B OSS",
+  "trainingKind": "QLoRA fine-tuning",
+  "fromScratch": false,
+  "upstreamModel": "Qwen/Qwen3-VL-8B-Instruct",
+  "upstreamRevision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+  "runtimeBase": "unsloth/Qwen3-VL-8B-Instruct-unsloth-bnb-4bit",
+  "runtimeRevision": "b5b904c3fcdc7541adf2a2bb219b0ed95288c794",
+  "baseLicense": "Apache-2.0",
+  "modelWeightsOwnedFromScratch": false,
+  "adapterTrained": false,
+  "publishToHub": false,
+  "steps": 256,
+  "rank": 16,
+  "seed": 20261120,
+  "maxLength": 2048,
+  "gradientAccumulation": 4,
+  "learningRate": 0.0001,
+  "localOllamaInstallation": false
+}

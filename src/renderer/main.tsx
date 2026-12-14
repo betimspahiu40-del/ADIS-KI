@@ -1,4 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
+import { BackendPairing } from "./BackendPairing";
+import { reconnectDelay, selectChatModel } from "../shared/backendState";
+import { PhoneConnectPanel } from "./PhoneConnectPanel";
+import { PluginImport } from "./PluginImport";
+import { WorkSteps, type WorkStep } from "./WorkSteps";
 import { createRoot } from "react-dom/client";
 import Markdown from "react-markdown";
 import { Terminal } from "@xterm/xterm";
@@ -43,6 +48,7 @@ import {
   ImagePlus,
   ShieldCheck,
   Link2,
+  Phone,
 } from "lucide-react";
 import type {
   Preferences,
@@ -55,7 +61,13 @@ import "./style.css";
 import brandIcon from "../../resources/adis.png";
 import { EffortPicker } from "./EffortPicker";
 import { chatCommand, type SpeedMode } from "../shared/chatCommands";
+import { VoiceCall } from "./VoiceCall";
 import { ContextMeter } from "./ContextMeter";
+import { composerMediaProfile, generationCommand } from "../shared/generatedMedia";
+import { GeneratedMediaCards } from "./GeneratedMediaCards";
+import { MediaSettings } from "./MediaSettings";
+import { ChatPreferencesCard } from "./ChatPreferencesCard";
+import { VoicePreferences } from "./VoicePreferences";
 const CodeEditor = React.lazy(() =>
   import("./CodeEditor").then((m) => ({ default: m.CodeEditor })),
 );
@@ -69,6 +81,13 @@ function App() {
   const [prefs, setPrefs] = useState<Preferences>();
   const [appVersion, setAppVersion] = useState("");
   const [health, setHealth] = useState<any>();
+  const [configured, setConfigured] = useState(false);
+  const [localBackend, setLocalBackend] = useState(false);
+  const loaded = useRef(false);
+  const refreshSeq = useRef(0);
+  const updateContextCapacity = React.useCallback((capacity: number) => {
+    setHealth((previous: any) => previous ? { ...previous, contextCapacity: capacity } : previous);
+  }, []);
   const [page, setPage] = useState("chat");
   const [project, setProject] = useState<Workspace>();
   const [chats, setChats] = useState<any[]>([]);
@@ -87,7 +106,13 @@ function App() {
   const [trainingBusy, setTrainingBusy] = useState(false);
   const [stream, setStream] = useState("");
   const [busy, setBusy] = useState(false);
+  const [generationProfile, setGenerationProfile] = useState("");
+  const [generationProgress, setGenerationProgress] = useState<any>();
+  const composerProfile = composerMediaProfile(input, generationProfile, busy);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const voiceReply = useRef<{chat: string; resolve: (text: string) => void; reject: (error: Error) => void} | undefined>(undefined);
   const [activity, setActivity] = useState("");
+  const [workSteps, setWorkSteps] = useState<WorkStep[]>([]);
   const [notice, setNotice] = useState("");
   const [approvals, setApprovals] = useState<any[]>([]);
   const [tools, setTools] = useState<any[]>([]);
@@ -152,7 +177,13 @@ function App() {
     void fn().catch((e) => setNotice(e.message));
   };
   const refresh = async () => {
+    const sequence = ++refreshSeq.current;
     const b = await api("bootstrap");
+    if (sequence !== refreshSeq.current) return;
+    setConfigured(b.backendConfigured);
+    setLocalBackend(b.localBackend);
+    setHealth(b.health);
+    loaded.current = false;
     setPrefs(b.prefs);
     const mcpStatus = await api("mcp.status");
     setConnectedMcp(
@@ -167,26 +198,67 @@ function App() {
           .map((server: any) => [server.id, server.error]),
       ),
     );
-    setHealth(b.health);setAppVersion(b.version);
+    setAppVersion(b.version);
     setBackendUrl(b.prefs.backendUrl);
     const p = b.prefs.projects.find(
       (p: Workspace) => p.id === b.prefs.activeWorkspace,
     );
     setProject(p);
     setCheckpoint(await api("checkpoint.get"));
-    if (b.backendConfigured) {
-      await loadChats();
-      const ms = await api("models.list");
-      setModels(ms.models || []);
-      setModel(
-        (m) =>
-          m ||
-          (ms.models || []).find((x: any) => x.name === "qwen3.5:4b")?.name ||
-          (ms.models || [])[0]?.name ||
-          "",
-      );
-    }
+    if (b.health?.name === "ADIS KI") await syncLists(b.health, sequence);
   };
+  const syncLists = async (status: any, sequence: number) => {
+    const [history, catalog] = await Promise.allSettled([
+      api("chats.list"), api("models.list"),
+    ]);
+    if (sequence !== refreshSeq.current) return;
+    if (history.status === "fulfilled") setChats(history.value);
+    if (catalog.status === "fulfilled") {
+      const available = catalog.value.models || [];
+      setModels(available);
+      setModel(current => selectChatModel(available.map((m: any) => m.name), current, status.preferredModel));
+    }
+    loaded.current = history.status === "fulfilled" && catalog.status === "fulfilled" &&
+      catalog.value?.models?.length > 0;
+  };
+  useEffect(() => {
+    if (!configured) return;
+    let stopped = false, running = false, failures = 0;
+    let timer: number;
+    const probe = async () => {
+      if (running || stopped) return;
+      running = true;
+      clearTimeout(timer);
+      const sequence = refreshSeq.current;
+      try {
+        const status = await api("backend.health");
+        if (stopped || sequence !== refreshSeq.current) return;
+        if (status?.name !== "ADIS KI") throw new Error("Backend nicht bereit");
+        failures = 0;
+        setHealth(status);
+        if (!status.ollama) loaded.current = false;
+        if (!loaded.current) await syncLists(status, sequence);
+      } catch {
+        if (stopped || sequence !== refreshSeq.current) return;
+        failures++;
+        loaded.current = false;
+        setHealth((previous: any) => ({ contextCapacity: previous?.contextCapacity, error: "Verbindung wird wiederhergestellt …" }));
+      } finally {
+        running = false;
+        if (!stopped) timer = window.setTimeout(probe, reconnectDelay(failures));
+      }
+    };
+    const wake = () => { if (!document.hidden) void probe(); };
+    timer = window.setTimeout(probe, 3000);
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
+    };
+  }, [configured]);
   const loadChats = async () => {
     setChats(await api("chats.list"));
   };
@@ -270,19 +342,21 @@ function App() {
     setGit(status.result?.output || status.error);
     setDiff(d.result?.output || d.error);
   };
-  const send = async (content = input) => {
+  const send = async (content = input, voice = false): Promise<string | undefined> => {
     if ((!content.trim() && !attachments.length) || busy) return;
     const command = chatCommand(content, speedMode);
     if (command.notice) setNotice(command.status ? (health?.ollama ? "Backend und Modell bereit" : "Backendstatus prüfen") : command.notice);
     setSpeedMode(command.mode);
     content = command.text;
     if (!content.trim()) { setInput(""); return; }
-    if (!project) throw new Error("Bitte zuerst einen Projektordner öffnen");
+    const generation = generationCommand(content);
+    if (!project && !generation) throw new Error("Bitte zuerst einen Projektordner öffnen");
+    if (generation && attachments.length) throw new Error("Bild- und Videobefehle verwenden derzeit eine Textbeschreibung. Angehängte Bilder zuerst entfernen.");
     let c = chat;
     if (!c) {
       c = await api("chat.create", { title: "Neue Aufgabe" });
       setPrefs((p) =>
-        p
+        p && project
           ? {
               ...p,
               projectChats: {
@@ -296,13 +370,17 @@ function App() {
       activeChat.current = c.id;
     }
     setBusy(true);
+    setContextUsage(undefined);
+    setGenerationProfile(generation?.profile || "");
+    setGenerationProgress(undefined);
     const sentAttachments = attachments;
     const messageText =
       content.trim() || "Beschreibe und untersuche die angehängten Bilder.";
     setInput("");
     setAttachments([]);
     setStream("");
-    setActivity("Modell wird angefragt …");
+    setActivity(generation ? `${generation.profile} · Auftrag wird vorbereitet …` : "Modell wird angefragt …");
+    setWorkSteps([]);
     setChat({
       ...c,
       messages: [
@@ -310,17 +388,24 @@ function App() {
         { role: "user", content: messageText, attachments: sentAttachments },
       ],
     });
+    let voiceFinished: Promise<string> | undefined;
+    if (voice) { voiceFinished = new Promise<string>((resolve, reject) => { voiceReply.current = { chat: c.id, resolve, reject }; }); void voiceFinished.catch(() => {}); }
     try {
       await api("chat.send", {
         chat: c.id,
         content: messageText,
+        voice,
         model,
         reasoning: prefs?.reasoning || "medium",
         speedMode: command.mode,
         attachments: sentAttachments.map((a) => a.id),
       });
+      if (voiceFinished) return await voiceFinished;
     } catch (e) {
+      if (voice) { voiceReply.current = undefined; }
       setBusy(false);
+      setGenerationProfile("");
+      setGenerationProgress(undefined);
       setInput((current) => current || content);
       setAttachments((current) => (current.length ? current : sentAttachments));
       throw e;
@@ -339,11 +424,22 @@ function App() {
           if (idx < 0) return [...ts.slice(-99), event];
           return ts.map((t) => (t.id === event.id ? { ...t, ...event } : t));
         });
+      const pendingVoice = voiceReply.current;
+      if (event.type === "chat" && pendingVoice && pendingVoice.chat === event.chat) {
+        if (event.error) { pendingVoice.reject(new Error(event.error)); voiceReply.current = undefined; }
+        else if (event.done && event.message) { pendingVoice.resolve(event.message.content || ""); voiceReply.current = undefined; }
+      }
+      if (event.type === "chatEnd" && pendingVoice && pendingVoice.chat === event.chat) { pendingVoice.reject(new Error("Keine vollständige Sprachantwort erhalten")); voiceReply.current = undefined; }
       if (event.type === "chat" && event.chat === activeChat.current) {
         if (event.contextUsage) setContextUsage(event.contextUsage);
         if (event.delta) setStream((t) => t + event.delta);
         if (event.activity !== undefined) setActivity(event.activity);
-        if (event.error) setNotice(event.error);
+        if (event.workStep) setWorkSteps(previous => [
+          ...previous.filter(step => step.id !== event.workStep.id).slice(-15), event.workStep,
+        ]);
+        if (event.generation) { setGenerationProgress(event.generation); if (event.generation.profile) setGenerationProfile(event.generation.profile); }
+        if (event.error) { setNotice(event.error); setGenerationProfile(""); setGenerationProgress(undefined); }
+        if (event.done) { setGenerationProfile(""); setGenerationProgress(undefined); setWorkSteps([]); }
         if (event.done && event.message)
           setChat((c: any) => ({
             ...c,
@@ -353,8 +449,11 @@ function App() {
       if (event.type === "chatEnd" && event.chat === activeChat.current) {
         setSpeedMode("normal");
         setBusy(false);
+        setGenerationProfile("");
+        setGenerationProgress(undefined);
         setActivity("");
         setStream("");
+        setWorkSteps([]);
         void api("chat.get", { id: event.chat }).then(setChat);
         void loadChats();
       }
@@ -570,6 +669,7 @@ function App() {
     </Markdown>
   );
   const isOnline = health?.ollama === true;
+  const isBackendOnline = !!health && !health.error && health.name === "ADIS KI";
   const scopedChats =
     globalHistory || !project
       ? chats
@@ -748,7 +848,7 @@ function App() {
             <strong>Lokal. Persönlich.</strong>
             <span>
               <i className={isOnline ? "online" : ""} />
-              {isOnline ? "Backend verbunden" : "Backend nicht bereit"}
+              {isBackendOnline ? "Backend verbunden" : configured ? "Verbinde erneut …" : "Backend nicht bereit"}
             </span>
           </div>
           <button
@@ -791,7 +891,7 @@ function App() {
               <span
                 className={isOnline ? "online-indicator" : "offline-indicator"}
               />
-              {isOnline ? "Lokal bereit" : "Offline"}
+              {isOnline ? "Lokal bereit" : isBackendOnline ? "Modell nicht bereit" : "Offline"}
             </span>
             <button
               title="Terminal"
@@ -906,9 +1006,11 @@ function App() {
                             </strong>
                             {m.model && <span>{m.model}</span>}
                           </div>
+                          {m.role === "assistant" && <WorkSteps steps={m.workSteps}/>}
                           <div className="markdown">
                             {markdown(m.content || "")}
                           </div>
+                          <GeneratedMediaCards message={m} save={name => api("media.save", { name })} />
                           {Array.isArray(m.attachments) &&
                             m.attachments.some((a: any) => a?.preview) && (
                               <div className="message-images">
@@ -979,8 +1081,9 @@ function App() {
                           <div className="message-header">
                             <span className="assistant-icon animated">✳</span>
                             <strong>ADIS KI</strong>
-                            <span>{model}</span>
+                            <span>{generationProfile || model}</span>
                           </div>
+                          <WorkSteps steps={workSteps}/>
                           {stream && (
                             <div className="markdown">{markdown(stream)}</div>
                           )}
@@ -988,6 +1091,7 @@ function App() {
                             <LoaderCircle size={13} className="spin" />
                             {activity || "Arbeitet …"}
                           </div>
+                          {generationProgress?.totalSteps > 0 && <progress aria-label="Generierungsfortschritt" max={generationProgress.totalSteps} value={generationProgress.step || 0} />}
                           {tools
                             .filter((t) => t.status === "running")
                             .slice(-3)
@@ -1038,7 +1142,7 @@ function App() {
                       placeholder={
                         project
                           ? "Beschreibe, was du bauen oder ändern möchtest …"
-                          : "Öffne zuerst einen Projektordner …"
+                          : "/Bild Beschreibung oder /video Beschreibung · Projekte über Ordner öffnen …"
                       }
                       value={input}
                       onChange={(e) => setInput(e.target.value)}
@@ -1051,6 +1155,7 @@ function App() {
                     />
                     <div className="composer-bottom">
                       <div className="composer-left">
+                        <button className="voice-launch" title="Mit ADIS KI telefonieren" aria-label="Mit ADIS KI telefonieren" disabled={busy || !project || !isOnline} onClick={() => setVoiceOpen(true)}><Phone size={18}/></button>
                         <button
                           title="Bilder anhängen"
                           disabled={busy}
@@ -1072,16 +1177,18 @@ function App() {
                         </button>
                         <select
                           aria-label="Modell"
-                          value={model}
-                          onChange={(e) => setModel(e.target.value)}
+                          value={composerProfile || model}
+                          disabled={busy || !!generationCommand(input)}
+                          onChange={(e) => { setGenerationProfile(""); setGenerationProgress(undefined); setModel(e.target.value); }}
                         >
+                          {composerProfile && <option value={composerProfile}>{composerProfile}</option>}
                           {models.map((m) => (
                             <option key={m.name} value={m.name}>
                               {m.name}
                             </option>
                           ))}
                         </select>
-                        <EffortPicker level={prefs?.reasoning || "medium"} model={model} mode={speedMode} disabled={busy} onLevel={v => safe(() => savePrefs({ reasoning: v }))} onMode={v => { setSpeedMode(v); setNotice(v === "normal" ? "Standard angewendet" : "Schnellprojektmodus angewendet · nur nächster Auftrag"); }} />
+                        {!composerProfile && <EffortPicker level={prefs?.reasoning || "medium"} model={model} mode={speedMode} disabled={busy} onLevel={v => safe(() => savePrefs({ reasoning: v }))} onMode={v => { setSpeedMode(v); setNotice(v === "normal" ? "Standard angewendet" : "Schnellprojektmodus angewendet · nur nächster Auftrag"); }} />}
                         <span className="agent-mode">
                           <Zap size={12} />
                           Agent
@@ -1101,8 +1208,8 @@ function App() {
                           title="Aufgabe senden"
                           disabled={
                             (!input.trim() && !attachments.length) ||
-                            !project ||
-                            !isOnline
+                            (!project && !generationCommand(input)?.prompt) ||
+                            !(generationCommand(input) ? isBackendOnline : isOnline)
                           }
                           onClick={() => safe(() => send())}
                         >
@@ -1112,7 +1219,7 @@ function App() {
                     </div>
                   </div>
                   <div className="composer-note">
-                    <ContextMeter value={contextUsage || chat?.contextUsage} capacity={health?.contextCapacity} />
+                    <ContextMeter value={contextUsage || (!busy ? chat?.contextUsage : undefined)} capacity={health?.contextCapacity} />
                     <div className="access-control">
                       <button
                         className={`access-mode ${prefs?.executionMode === "full" ? "full" : ""}`}
@@ -1269,6 +1376,7 @@ function App() {
                       onClick={() =>
                         safe(async () => {
                           setModel(m.name);
+                          if (!busy) { setGenerationProfile(""); setGenerationProgress(undefined); }
                           setModelInfo(
                             await api("models.info", { model: m.name }),
                           );
@@ -1313,6 +1421,9 @@ function App() {
               <div className="page">
                 <div className="eyebrow">SO, WIE DU ARBEITEST</div>
                 <h1>Einstellungen</h1>
+                <ChatPreferencesCard key={prefs?.backendUrl} invoke={api} onCapacity={updateContextCapacity} />
+                <VoicePreferences invoke={api} />
+                <MediaSettings />
                 <div className="card">
                   <h3>Darstellung</h3>
                   <div className="settings-row">
@@ -1364,6 +1475,7 @@ function App() {
                     </select>
                   </div>
                 </div>
+                <PhoneConnectPanel invoke={api}/>
                 <div className="card">
                   <h3>Gemeinsames Backend</h3>
                   <p className="muted">
@@ -1374,15 +1486,15 @@ function App() {
                   <div className="connection-status">
                     <span
                       className={
-                        isOnline ? "online-indicator" : "offline-indicator"
+                        isBackendOnline ? "online-indicator" : "offline-indicator"
                       }
                     />
-                    {isOnline
+                    {isBackendOnline
                       ? "Verbunden · ADIS KI " + health.version
                       : health?.error || "Noch nicht verbunden"}
                   </div>
                   <div className="button-row">
-                    <button
+                    {!configured && <button
                       className="outline"
                       onClick={() =>
                         safe(async () => {
@@ -1393,20 +1505,22 @@ function App() {
                     >
                       <FolderOpen size={14} />
                       Backend-Projekt auswählen
-                    </button>
-                    <button
+                    </button>}
+                    {localBackend && <button
                       className="outline"
                       onClick={() => safe(() => api("backend.start"))}
                     >
                       <Play size={14} />
                       Backend starten
-                    </button>
+                    </button>}
                     <button className="outline" onClick={() => safe(refresh)}>
                       <RefreshCw size={14} />
                       Prüfen
                     </button>
                   </div>
-                  <details>
+                  {isBackendOnline && localBackend && <BackendPairing invoke={api} />}
+                  {configured && <p className="muted">Verbindung geschützt · automatische Wiederverbindung aktiv</p>}
+                  {!configured && <details>
                     <summary>Verbindung manuell einrichten</summary>
                     <label>
                       HTTPS-Adresse
@@ -1447,13 +1561,13 @@ function App() {
                     >
                       Sicher verbinden
                     </button>
-                  </details>
+                  </details>}
                 </div>
                 {project && (
                   <div className="card">
                     <h3>Projekt · {project.name}</h3>
                     <label>
-                      Systemprompt
+                      Projektprompt
                       <textarea
                         value={project.prompt || ""}
                         onChange={(e) =>
@@ -1577,23 +1691,8 @@ function App() {
                     <div className="eyebrow">ERWEITERE DEINEN WORKSPACE</div>
                     <h1>Plugin Center</h1>
                   </div>
-                  <button
-                    className="outline"
-                    onClick={() =>
-                      safe(async () => {
-                        await api("plugin.install");
-                        await refresh();
-                      })
-                    }
-                  >
-                    <Download size={15} />
-                    Manifest importieren
-                  </button>
                 </div>
-                <p className="subtitle">
-                  Versionierte, deklarative Erweiterungen. Keine automatisch
-                  geladenen Fremdprogramme.
-                </p>
+                <PluginImport invoke={api} onAdded={refresh}/>
                 {prefs?.plugins.map((p) => (
                   <div className="plugin-card" key={p.id}>
                     <div className="plugin-glyph">
@@ -2486,6 +2585,7 @@ function App() {
           </button>
         </div>
       )}
+      {voiceOpen && <VoiceCall invoke={api} send={async text => (await send(text, true)) || ""} close={() => setVoiceOpen(false)} />}
       {textDialog && (
         <div className="modal-backdrop">
           <form

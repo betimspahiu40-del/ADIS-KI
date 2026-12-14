@@ -20,7 +20,8 @@ public final class CoreTests {
     static void rejects(Throwing action,String label)throws Exception{try{action.run();throw new AssertionError(label+" was accepted");}catch(IllegalArgumentException|SecurityException|IOException e){check(true,label);}}
     public static void main(String[] args)throws Exception {
         Path root=Files.createTempDirectory("adis-tests-");System.out.println("FIXTURE_DATA="+root);
-        json();storage(root);fileTests(root);mcp();outlook();sandbox(root);sandboxExports(root);api(root);FeatureTests.run(root);VoiceWebTests.run(root);DesktopUpgradeTests.run(root);ContextWindowTests.run(root);SpeedProfileTests.run(root);
+        json();storage(root);fileTests(root);mcp();outlook();sandbox(root);sandboxExports(root);api(root);FeatureTests.run(root);VoiceWebTests.run(root);DesktopUpgradeTests.run(root);ContextWindowTests.run(root);SpeedProfileTests.run(root);BuildRepairTests.run(root);ResponseRecoveryTests.run(root);AndroidProjectTests.run(root);
+        checks+=GpuFallbackTests.run(root);checks+=MediaGenerationTests.run(root);MediaApiTests.run(root);MediaPreferencesTests.run(root);LocalAdisModelTests.run(root);PhoneConnectTests.run(root);DesktopIntentTests.run();
         System.out.println("RESULT: "+checks+" checks passed; real Ollama/Windows/Android device tests not run.");
     }
     static void json()throws Exception{
@@ -91,6 +92,14 @@ public final class CoreTests {
         Path job=Files.createDirectories(root.resolve("export-job"));Path output=Files.createDirectory(job.resolve("output"));Files.writeString(output.resolve("result.txt"),"Container-Ergebnis ä");
         var result=runner.exportOutputs(job,Store.id());String name=Json.str(Json.map(result.get(0)),"name","");
         check(result.size()==1&&new String(files.read(name),StandardCharsets.UTF_8).equals("Container-Ergebnis ä"),"sandbox output becomes actual downloadable workspace file");
+        Path androidJob=Files.createDirectories(root.resolve("apk-export-job"));
+        Path androidOut=Files.createDirectory(androidJob.resolve("output"));
+        Files.write(androidOut.resolve("Named.apk"),new byte[]{1});
+        Files.write(androidOut.resolve("Named.apk.idsig"),new byte[]{2});
+        Files.write(androidOut.resolve("Named.zip"),new byte[]{3});
+        var published=runner.exportOutputs(androidJob,Store.id(),true);
+        check(published.size()==2&&published.stream().noneMatch(f->Json.str(Json.map(f),"name","").endsWith("idsig")),"Managed builds return only APK and project, without transient APK signing metadata");
+        check(runner.exportOutputs(androidJob,Store.id()).size()==3,"Explicit generic sandbox exports keep their own sidecar files");
         Path nested=Files.createDirectory(output.resolve("nested"));rejects(()->runner.exportOutputs(job,Store.id()),"sandbox output directories rejected");Files.delete(nested);
         try(var large=new java.io.RandomAccessFile(output.resolve("large.bin").toFile(),"rw")){large.setLength((long)FileService.LIMIT+1);}rejects(()->runner.exportOutputs(job,Store.id()),"oversize sandbox export rejected");Files.delete(output.resolve("large.bin"));
     }

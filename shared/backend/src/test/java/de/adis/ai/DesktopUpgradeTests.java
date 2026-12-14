@@ -12,7 +12,50 @@ import java.util.function.IntFunction;
 
 /** Deterministic provider/desktop fixtures; no host commands are executed here. */
 public final class DesktopUpgradeTests {
-    public static void run(Path root)throws Exception {profiles();strictRecovery();providerRecovery();generationRecovery();partialContinuation(root);desktopLoop(root,false);desktopLoop(root,true);DesktopContextTests.run();}
+    public static void run(Path root)throws Exception {profiles();strictRecovery();providerRecovery();generationRecovery();repetitionRecovery();argumentRepair(root);partialContinuation(root);desktopLoop(root,false);desktopLoop(root,true);DesktopContextTests.run();}
+    static void argumentRepair(Path root)throws Exception {
+        for(boolean early:List.of(true,false)){
+            var requests=Collections.synchronizedList(new ArrayList<Map<String,Object>>());var counter=new AtomicInteger();
+            var mock=HttpServer.create(new InetSocketAddress("127.0.0.1",0),8);mock.createContext("/",x->{try{
+                var request=Json.map(Json.read(new String(x.getRequestBody().readAllBytes(),StandardCharsets.UTF_8)));requests.add(request);int n=counter.incrementAndGet();
+                var args=n==1?Json.obj("files",List.of("wrong-object-type")):Json.obj("files",List.of(Json.obj("name","one.txt","content","one"),Json.obj("name","two.txt","content","two")));
+                var calls=n>2?List.of():List.of(Json.obj("name","files_create_batch","arguments",args));
+                String encoded=early?Json.write(Json.obj("calls",calls,"content",n>2?"done":"")):Json.write(Json.obj("content",n>2?"done":"","calls",calls));
+                if(n>1){var properties=Json.map(Json.map(request.get("format")).get("properties"));encoded=properties.containsKey("files")?Json.write(args):Json.write(Json.obj("name",n==2?"files_create_batch":"__answer__","content",n==2?"":"done"));}
+                if(early&&n==1)encoded=encoded.substring(0,encoded.lastIndexOf(",\"content\""));
+                byte[] bytes=Json.write(Json.obj("done",!early||n!=1,"message",Json.obj("content",encoded))).getBytes(StandardCharsets.UTF_8);x.sendResponseHeaders(200,bytes.length);x.getResponseBody().write(bytes);
+            }finally{x.close();}});mock.start();
+            try(var store=new Store(root.resolve("typed-store-"+early))){
+                var files=new FileService(root.resolve("typed-files-"+early));var registry=new ToolRegistry(files,store);var chat=new ChatService(new Ollama("http://127.0.0.1:"+mock.getAddress().getPort()),registry,files,new Sandbox(root.resolve("typed-disabled-"+early),false));
+                var result=chat.reply("qwen3.5:4b",new ArrayList<>(List.of(Json.obj("role","system","content","fixture"),Json.obj("role","user","content","create two files"))),Json.obj("num_ctx",8192),e->{},new AtomicBoolean());
+                CoreTests.check("completed".equals(result.get("status"))&&requests.size()==4,"invalid "+(early?"early":"complete")+" tool arguments repair without terminating the task");
+                CoreTests.check(Json.map(Json.map(requests.get(1).get("format")).get("properties")).keySet().equals(Set.of("name","content"))&&Json.map(Json.map(requests.get(2).get("format")).get("properties")).containsKey("files"),"tool selection and exact real argument schema are generated separately");
+                CoreTests.check(Json.write(requests.get(1).get("messages")).contains("$.files[0]")&&Json.write(requests.get(1).get("messages")).contains("files_create_batch"),"repair receives exact real tool and parameter path");
+                CoreTests.check(Files.readString(files.path("one.txt")).equals("one")&&Files.readString(files.path("two.txt")).equals("two")&&files.list().size()==2,"only the corrected real batch creates exactly the two requested files");
+                long executions=store.read(r->Json.list(r.get("audit")).stream().map(Json::map).filter(a->"tool.start".equals(a.get("action"))&&"files_create_batch".equals(a.get("id"))).count());
+                CoreTests.check(executions==1,"invalid generation never executes or duplicates a file action");
+            }finally{mock.stop(0);}
+        }
+    }
+    static void repetitionRecovery()throws Exception {
+        CoreTests.check(Ollama.generationFailure(new IOException("prediction aborted, token repeat limit reached"))&&!Ollama.repetitionFailure(new IOException("connection reset")),"identified provider repetition error is recoverable without treating network failures as model loops");
+        for(boolean persistent:List.of(false,true)){
+            var requests=Collections.synchronizedList(new ArrayList<Map<String,Object>>());var count=new AtomicInteger();
+            var mock=HttpServer.create(new InetSocketAddress("127.0.0.1",0),8);mock.createContext("/",x->{try{
+                var request=Json.map(Json.read(new String(x.getRequestBody().readAllBytes(),StandardCharsets.UTF_8)));requests.add(request);
+                String response=persistent||count.incrementAndGet()==1?Json.write(Json.obj("error","prediction aborted, token repeat limit reached")):Json.write(Json.obj("done",true,"message",Json.obj("content",Json.write(Json.obj("calls",List.of(Json.obj("name","desktop_tool","arguments",Json.obj("action","doctor","arguments",Json.obj()))),"content","")))));
+                byte[] bytes=response.getBytes(StandardCharsets.UTF_8);x.sendResponseHeaders(200,bytes.length);x.getResponseBody().write(bytes);
+            }finally{x.close();}});mock.start();
+            try{
+                var ollama=new Ollama("http://127.0.0.1:"+mock.getAddress().getPort());Map<String,Object> result=null;boolean rejected=false;
+                try{result=ollama.chat("qwen3.5:4b",List.of(Json.obj("role","system","content","fixture"),Json.obj("role","user","content","doctor")),Json.obj("agentUnbounded",true),List.of(DesktopBridge.definition()),s->{},new AtomicBoolean());}catch(IOException error){if(!Ollama.repetitionFailure(error))throw error;rejected=true;}
+                CoreTests.check(requests.size()==2&&requests.get(0).get("format") instanceof Map<?,?>&&!Json.map(Json.map(Json.map(Json.map(requests.get(1).get("format")).get("properties")).get("calls")).get("items")).containsKey("anyOf"),"repetition retry uses compact envelope grammar with local argument validation");
+                CoreTests.check(Boolean.FALSE.equals(requests.get(1).get("think"))&&Json.integer(Json.map(requests.get(1).get("options")),"num_predict",0)==-1,"repetition repair uses direct output without inventing a new output limit");
+                CoreTests.check(persistent?rejected:Json.bool(result,"generationRecovery",false)&&Json.list(result.get("tool_calls")).size()==1,"repetition recovery returns only a complete validated call and does not repeat failed transport forever");
+                if(!persistent){ollama.chat("qwen3.5:4b",List.of(Json.obj("role","user","content","doctor again")),Json.obj("agentUnbounded",true),List.of(DesktopBridge.definition()),s->{},new AtomicBoolean());CoreTests.check(requests.size()==3&&requests.get(1).get("format").equals(requests.get(2).get("format")),"subsequent model calls retain the working validated transport instead of repeating the failing grammar");}
+            }finally{mock.stop(0);}
+        }
+    }
     public static void main(String[] args)throws Exception {run(Files.createTempDirectory("adis-desktop-upgrade-"));System.out.println("Desktop upgrade checks passed: "+CoreTests.checks);}
     static void profiles()throws Exception {
         var toggle=Json.obj("thinking",Json.obj("values",List.of(false,true)));

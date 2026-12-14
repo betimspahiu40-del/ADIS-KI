@@ -55,6 +55,33 @@ public final class FileService {
         throw new IOException("Zu viele Dateiversionen");
     }
     public List<Object> list()throws IOException{var out=new ArrayList<Object>();try(var all=Files.list(root)){for(Path p:all.sorted().toList())if(Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS)&&!Files.isSymbolicLink(p))out.add(metadata(p));}return out;}
+    /** Build inputs remain available for diagnostics and storage management. The normal
+     * file picker only hides archives associated with a recorded Android build. */
+    public List<Object> workspaceFiles(Store store)throws IOException {
+        var items=list();
+        if(store==null||items.stream().noneMatch(f->Json.str(Json.map(f),"name","").startsWith("android-project-")))return items;
+        var inputs=new HashSet<String>(store.read(db->{
+            var names=new ArrayList<String>();
+            for(Object chat:Json.list(db.get("chats")))for(Object item:Json.list(Json.map(chat).get("messages"))){
+                var message=Json.map(item);
+                if(!"assistant".equals(message.get("role")))continue;
+                for(Object value:Json.list(message.get("approvals"))){
+                    var approval=Json.map(value);
+                    String project=Json.str(approval,"projectId","");
+                    if(!project.matches("[a-f0-9]{8}-[a-f0-9-]{27}"))continue;
+                    String prefix="android-project-"+project.substring(0,8)+"-";
+                    String source=Json.str(approval,"sourceArchive","");
+                    for(Object input:Json.list(approval.get("inputFiles"))){
+                        if(input instanceof String name&&(source.isEmpty()||source.equals(name))
+                                && name.matches(prefix+"(?:[a-f0-9]{8}|[a-f0-9]{24})\\.zip"))names.add(name);
+                    }
+                }
+            }
+            return names;
+        }));
+        items.removeIf(f->inputs.contains(Json.str(Json.map(f),"name","")));
+        return items;
+    }
     public byte[] read(String name)throws IOException{Path p=path(name);if(Files.size(p)>16*1024*1024)throw new IOException("Große Dateien über den Streaming-Download lesen");return Files.readAllBytes(p);}
     public void delete(String name)throws IOException{Files.delete(path(name));}
     public Map<String,Object> create(String name,String content)throws IOException {

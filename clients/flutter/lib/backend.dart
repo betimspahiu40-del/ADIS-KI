@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:http/http.dart' as http;
 
@@ -24,6 +25,7 @@ class Backend {
   Map<String, String> get headers => {
     'Authorization': 'Bearer $token',
     'Content-Type': 'application/json',
+    'Accept-Language': PlatformDispatcher.instance.locale.toLanguageTag(),
   };
   Future<dynamic> api(
     String path, {

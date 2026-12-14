@@ -5,23 +5,30 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import kotlinx.coroutines.*
 import java.io.File
+import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** Piper WAV audio from the pinned personal backend; never invokes Android TextToSpeech. */
 class NeuralSpeech(private val context:Context){
     private var player:MediaPlayer?=null;private var api:Api?=null
-    private val goodbye=File(context.cacheDir,"piper-goodbye-v1.wav")
     private var generation=0
     fun stop(){generation++;player?.let{try{it.stop()}catch(_:Exception){};it.release()};player=null;api?.close();api=null}
-    suspend fun prepare(connection:Connection){if(!goodbye.exists()){val client=Api(connection);try{val bytes=client.speech("Tschüss! Bis bald.");withContext(Dispatchers.IO){goodbye.writeBytes(bytes)}}finally{client.close()}}}
-    suspend fun say(connection:Connection,text:String,onPlaying:(Boolean)->Unit={}){
+    suspend fun say(connection:Connection,text:String,preferences:JSONObject?=null,onPlaying:(Boolean)->Unit={}){
         stop();val current=generation
         val chunks=SpeechText.segments(text);val client=Api(connection);api=client
-        try{for((i,chunk) in chunks.withIndex()){
-            currentCoroutineContext().ensureActive();if(current!=generation)throw CancellationException()
-            val file=if(text=="Tschüss! Bis bald."&&goodbye.exists())goodbye else File(context.cacheDir,"piper-playback-$current-$i.wav").also{f->val bytes=client.speech(chunk);withContext(Dispatchers.IO){f.writeBytes(bytes)}}
-            try{onPlaying(true);play(file)}finally{onPlaying(false);if(file!=goodbye)file.delete()}
+        try{coroutineScope{
+            var pending=chunks.firstOrNull()?.let{chunk->async{client.speech(chunk,preferences)}}
+            for(index in chunks.indices){
+                ensureActive();if(current!=generation)throw CancellationException()
+                val bytes=checkNotNull(pending).await()
+                pending=chunks.getOrNull(index+1)?.let{chunk->async{client.speech(chunk,preferences)}}
+                val file=File.createTempFile("piper-playback-", ".wav", context.cacheDir)
+                try {
+                    withContext(Dispatchers.IO){file.writeBytes(bytes)}
+                    onPlaying(true);play(file)
+                } finally {onPlaying(false);file.delete()}
+            }
         }}finally{if(api===client)api=null;client.close();onPlaying(false)}
     }
     private suspend fun play(file:File)=withContext(Dispatchers.Main.immediate){suspendCancellableCoroutine<Unit>{continuation->

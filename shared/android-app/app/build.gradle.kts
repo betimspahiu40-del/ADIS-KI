@@ -11,13 +11,13 @@ android {
         applicationId = "de.adis.ai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.1.8"
+        versionCode = 26
+        versionName = "0.1.27"
         resValue("string", "app_name", "ADIS KI")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
-        debug { applicationIdSuffix = if(providers.gradleProperty("adisContextQa").orNull=="true") ".debug.contextqa" else ".debug.fix"; versionNameSuffix = "-debug"; resValue("string", "app_name", "ADIS KI") }
+        debug { applicationIdSuffix = if(providers.gradleProperty("adisRecoveryQa").orNull=="true") ".debug.recoveryqa" else if(providers.gradleProperty("adisContextQa").orNull=="true") ".debug.contextqa" else ".debug.fix"; versionNameSuffix = "-debug"; resValue("string", "app_name", "ADIS KI") }
         release { isMinifyEnabled = false; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -27,6 +27,7 @@ android {
     providers.gradleProperty("adisPairingAssets").orNull?.let { sourceSets.getByName("main").assets.srcDir(file(it)) }
 }
 dependencies {
+    implementation("com.google.zxing:core:3.5.4")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
@@ -42,4 +43,10 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
+    testImplementation("org.json:json:20240303")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -18,6 +19,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.EmptyCoroutineContext
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -27,6 +29,7 @@ import javax.net.ssl.X509TrustManager
 
 data class Connection(val url: String = "", val token: String = "", val fingerprint: String = "", val urls:List<String> = emptyList())
 class ApiFailure(val status:Int,message:String):IOException(message)
+class ResponsePending(val chatId:String,val requestId:String):IOException("Verbindung unterbrochen. Der Auftrag läuft am Laptop weiter und wird nach dem Verbinden wieder geladen.")
 
 /** AES-GCM key is non-exportable in Android Keystore; backups are disabled in the manifest. */
 class Vault(context: Context) {
@@ -55,13 +58,17 @@ class Vault(context: Context) {
 
 class Api(private val connection: Connection) {
     private val client: OkHttpClient
+    private val retired=java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var currentBase=connection.url
+    fun activeUrl()=currentBase
     init {
         val uri = URI(connection.url)
         require(uri.scheme in listOf("http", "https") && uri.host != null && uri.userInfo == null && uri.rawQuery == null && uri.rawFragment == null && (uri.path.isNullOrEmpty() || uri.path == "/")) { "Backend-Adresse muss http(s)://Host:Port sein" }
         require(uri.scheme == "https" || uri.host in listOf("localhost", "127.0.0.1", "10.0.2.2")) { "Im WLAN ist HTTPS erforderlich" }
         require(connection.token.length >= 32) { "Zugriffstoken fehlt oder ist zu kurz" }
         val builder = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(1250, TimeUnit.SECONDS)
-            .callTimeout(0, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)
+            .callTimeout(0, TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false)
+            .eventListener(object:EventListener(){override fun callEnd(call:Call){releaseRetired()};override fun callFailed(call:Call,ioe:IOException){releaseRetired()}})
         val pin = connection.fingerprint.replace(":", "").replace(" ", "").lowercase()
         if (pin.isNotBlank()) {
             require(pin.matches(Regex("[0-9a-f]{64}"))) { "SHA-256-Fingerabdruck muss 64 Hex-Zeichen haben" }
@@ -82,34 +89,54 @@ class Api(private val connection: Connection) {
         }
         client = builder.build()
     }
+    private val probe by lazy { client.newBuilder().connectTimeout(4,TimeUnit.SECONDS)
+        .readTimeout(7,TimeUnit.SECONDS).callTimeout(8,TimeUnit.SECONDS).build() }
+
     private fun fingerprint(cert: X509Certificate): String = MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
-    private fun request(path: String, method: String, body: JSONObject?): Request {
+    private fun releaseRetired(){if(retired.get())closeConnections(force=false)}
+    private fun closeConnections(force:Boolean) {
+        // TLS shutdown can write to the socket. App lifecycle callbacks run on the UI thread.
+        Dispatchers.IO.dispatch(EmptyCoroutineContext,Runnable {
+            if(force)client.dispatcher.cancelAll()
+            client.connectionPool.evictAll()
+        })
+    }
+    private suspend fun <T> perform(request:Request,transport:OkHttpClient=client,block:suspend(Response)->T):T=coroutineScope {
+        val call=transport.newCall(request)
+        val cancellation=launch(start=CoroutineStart.UNDISPATCHED){try{awaitCancellation()}finally{call.cancel()}}
+        try{call.execute().use{block(it)}}finally{cancellation.cancel()}
+    }
+    private fun request(path: String, method: String, body: JSONObject?,base:String=currentBase): Request {
         require(path.startsWith("/") && !path.contains(".."))
         val payload = if (method in listOf("GET", "HEAD")) null else (body ?: JSONObject()).toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-        return Request.Builder().url(connection.url.trimEnd('/') + "/api/v1" + path).header("Authorization", "Bearer ${connection.token}").method(method, payload).build()
+        return Request.Builder().header("Accept-Language",java.util.Locale.getDefault().toLanguageTag()).url(base.trimEnd('/') + "/api/v1" + path).header("Authorization", "Bearer ${connection.token}").method(method, payload).build()
     }
     suspend fun bytes(path: String): ByteArray = withContext(Dispatchers.IO) {
-        client.newCall(request(path, "GET", null)).execute().use { r ->
+        perform(request(path, "GET", null)) { r ->
             if (!r.isSuccessful) throw ApiFailure(r.code,error(r))
             val stream = r.body?.byteStream() ?: throw IOException("Leere Antwort")
             readLimited(stream, 6 * 1024 * 1024)
         }
     }
-    suspend fun speech(text:String):ByteArray=withContext(Dispatchers.IO){
-        client.newCall(request("/voice/synthesize","POST",JSONObject().put("text",text))).execute().use{r->
+    suspend fun speech(text:String, preferences:JSONObject?=null):ByteArray=withContext(Dispatchers.IO){
+        val body=JSONObject().put("text",text)
+        if(preferences!=null)body.put("preferences",preferences)
+        perform(request("/voice/synthesize","POST",body)){r->
             if(!r.isSuccessful)throw ApiFailure(r.code,error(r))
             readLimited(r.body?.byteStream()?:throw IOException("Leere Sprachausgabe"),10*1024*1024)
         }
     }
     suspend fun json(path: String, method: String = "GET", body: JSONObject? = null): Any = withContext(Dispatchers.IO) {
-        client.newCall(request(path, method, body)).execute().use { r ->
+        // An unavailable server must not hold setup for the long generation timeout.
+        val transport = if (path == "/health" || path == "/pair" || (method == "GET" && path == "/settings")) probe else client
+        perform(request(path, method, body),transport) { r ->
             if (!r.isSuccessful) throw ApiFailure(r.code,error(r))
             val text = r.body?.string() ?: throw IOException("Leere Antwort")
             if (text.trimStart().startsWith("[")) JSONArray(text) else JSONObject(text)
         }
     }
     suspend fun download(path:String,output:java.io.OutputStream)=withContext(Dispatchers.IO){
-        client.newCall(request(path,"GET",null)).execute().use{r->
+        perform(request(path,"GET",null)){r->
             if(!r.isSuccessful)throw ApiFailure(r.code,error(r))
             val stream=r.body?.byteStream()?:throw IOException("Leere Datei")
             val buffer=ByteArray(65536);var total=0L
@@ -127,17 +154,58 @@ class Api(private val connection: Connection) {
             }
         }
         val request=Request.Builder().url(connection.url.trimEnd('/')+"/api/v1/files/$name/content").header("Authorization","Bearer ${connection.token}").post(body).build()
-        client.newCall(request).execute().use{response->if(!response.isSuccessful)throw ApiFailure(response.code,error(response));JSONObject(response.body?.string()?:throw IOException("Leere Upload-Antwort"))}
+        perform(request){response->if(!response.isSuccessful)throw ApiFailure(response.code,error(response));JSONObject(response.body?.string()?:throw IOException("Leere Upload-Antwort"))}
     }
     suspend fun stream(path: String, body: JSONObject, onEvent: suspend (JSONObject) -> Unit) = withContext(Dispatchers.IO) {
-        client.newCall(request(path, "POST", body)).execute().use { r ->
-            if (!r.isSuccessful) throw ApiFailure(r.code,error(r))
-            val reader = r.body?.charStream()?.buffered() ?: throw IOException("Leere Antwort")
-            while (true) { val line = reader.readLine() ?: break; if (line.isNotBlank()) onEvent(JSONObject(line)) }
+        val operation=PendingResponse.from(path,body.optString("requestId"));var terminal=false
+        try{
+            perform(request(path, "POST", body)) { r ->
+                if (!r.isSuccessful) throw ApiFailure(r.code,error(r))
+                val reader = r.body?.charStream()?.buffered() ?: throw IOException("Leere Antwort")
+                while (true) { val line = reader.readLine() ?: break; if (line.isNotBlank()){val event=JSONObject(line);terminal=terminal||event.optBoolean("done")||event.has("error");onEvent(event)} }
+            }
+            if(operation!=null&&!terminal)throw IOException("Antwortverbindung unterbrochen")
+        }catch(e:CancellationException){throw e}catch(e:ApiFailure){throw e}catch(e:javax.net.ssl.SSLException){throw e}catch(e:IOException){
+            currentCoroutineContext().ensureActive()
+            if(terminal)return@withContext
+            if(operation==null)throw e
+            resumeResponse(operation,onEvent)
+        }
+    }
+    suspend fun resumeResponse(operation:PendingResponse,onEvent:suspend(JSONObject)->Unit)=withContext(Dispatchers.IO){
+        onEvent(JSONObject().put("reconnecting",true).put("activity","Verbindung wird wiederhergestellt · Auftrag läuft am Laptop weiter …"))
+        val pinned=connection.fingerprint.replace(":","").replace(" ","").matches(Regex("[a-fA-F0-9]{64}"))
+        val secure=URI(connection.url).scheme=="https"
+        val routes=(listOf(currentBase,connection.url)+(if(pinned)connection.urls else emptyList())).filter{ConnectionPolicy.valid(it)&&(!secure||URI(it).scheme=="https")}.map{it.trimEnd('/')}.distinct()
+        val transport=client.newBuilder().connectTimeout(5,TimeUnit.SECONDS).readTimeout(8,TimeUnit.SECONDS).callTimeout(10,TimeUnit.SECONDS).build()
+        var route=0;var unavailableUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);var unknown=0;var connected=false
+        while(true){
+            currentCoroutineContext().ensureActive()
+            val result=try{perform(request("/chats/${operation.chatId}/responses/${operation.requestId}","GET",null,routes[route]),transport){r->if(!r.isSuccessful)throw ApiFailure(r.code,error(r));JSONObject(r.body?.string()?:throw IOException("Leere Auftragsantwort"))}}
+            catch(e:CancellationException){throw e}catch(e:ApiFailure){throw e}catch(e:javax.net.ssl.SSLException){throw e}catch(_:IOException){
+                currentCoroutineContext().ensureActive()
+                if(System.nanoTime()>unavailableUntil)throw ResponsePending(operation.chatId,operation.requestId)
+                route=(route+1)%routes.size;delay(700);continue
+            }
+            unavailableUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(45)
+            currentBase=routes[route]
+            if(!connected){connected=true;onEvent(JSONObject().put("reconnected",true).put("activity","Verbunden · KI arbeitet am Laptop weiter …"))}
+            when(result.optString("state")){
+                "completed"->{val message=result.getJSONObject("message");val event=JSONObject().put("done",true).put("message",message).put("recovered",true);if(message.optString("status","completed")!="completed")event.put("error",message.optString("content","Auftrag nicht abgeschlossen"));onEvent(event);return@withContext}
+                "failed","interrupted"->throw ApiFailure(409,result.optString("error","Der Auftrag wurde unterbrochen."))
+                "unknown"->{unknown++;if(unknown>=3)throw ApiFailure(404,"Der Auftrag wurde nicht bestätigt. Er wurde nicht automatisch erneut gesendet.")}
+                "running"->unknown=0
+                else->throw IOException("Unbekannter Auftragsstatus")
+            }
+            delay(900)
         }
     }
     private fun error(r: Response): String = try { JSONObject(r.body?.string() ?: "{}").optString("error", "HTTP ${r.code}") } catch (_: Exception) { "HTTP ${r.code}" }
-    fun close() { client.dispatcher.cancelAll(); client.connectionPool.evictAll() }
+    fun retire() { close(force=false) }
+    fun close(force:Boolean=true) {
+        retired.set(true)
+        closeConnections(force)
+    }
 }
 
 object TransferLimits{const val FILE_BYTES=920L*1024*1024}

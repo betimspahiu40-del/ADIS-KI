@@ -20,18 +20,16 @@ if((Get-FileHash -LiteralPath $apktool -Algorithm SHA256).Hash.ToLowerInvariant(
 $javaPath=Split-Path (Split-Path (Get-Command java.exe).Source -Parent) -Parent
 Copy-ToolTree $javaPath (Join-Path $toolsPath 'jdk')
 $sdkPath=Join-Path $env:LOCALAPPDATA 'Android\Sdk'
-foreach($sdkPart in @('build-tools\35.0.0','platforms\android-35','licenses')){Copy-ToolTree (Join-Path $sdkPath $sdkPart) (Join-Path $toolsPath ('android\'+$sdkPart))}
+foreach($sdkPart in @('build-tools\34.0.0','build-tools\35.0.0','platforms\android-35','licenses')){Copy-ToolTree (Join-Path $sdkPath $sdkPart) (Join-Path $toolsPath ('android\'+$sdkPart))}
 $sdkManager=Get-ChildItem -LiteralPath (Join-Path $sdkPath 'cmdline-tools') -Directory | Where-Object {Test-Path -LiteralPath (Join-Path $_.FullName 'bin\sdkmanager.bat')} | Select-Object -First 1
 if($sdkManager){Copy-ToolTree $sdkManager.FullName (Join-Path $toolsPath 'android\cmdline-tools\latest')}
 $gradleLaunch=Get-ChildItem -LiteralPath (Join-Path $env:USERPROFILE '.gradle\wrapper\dists\gradle-8.11.1-bin') -Filter gradle.bat -Recurse | Select-Object -First 1
 if(-not $gradleLaunch){throw 'Gradle 8.11.1 fehlt.'}
 Copy-ToolTree (Split-Path (Split-Path $gradleLaunch.FullName -Parent) -Parent) (Join-Path $toolsPath 'gradle')
 if(Test-Path -LiteralPath (Join-Path $GradleCache 'modules-2')){Copy-ToolTree (Join-Path $GradleCache 'modules-2') (Join-Path $toolsPath 'gradle-home\caches\modules-2')}
+$apiJar=Join-Path $env:USERPROFILE '.gradle\caches\8.11.1\generated-gradle-jars\gradle-api-8.11.1.jar'
+if(Test-Path -LiteralPath $apiJar -PathType Leaf){$apiTarget=Join-Path $toolsPath 'gradle-home\caches\8.11.1\generated-gradle-jars';New-Item -ItemType Directory -Path $apiTarget -Force | Out-Null;Copy-Item -LiteralPath $apiJar -Destination $apiTarget -Force}
 Copy-Item -LiteralPath (Join-Path $projectPath 'windows-container\Dockerfile') -Destination (Join-Path $stageFull 'Dockerfile') -Force
-foreach($item in @('Build-Apk.ps1','Build-Exe.ps1','Archive-Project.ps1','Run-SandboxJob.ps1','BUILD-HELP.md')){Copy-Item -LiteralPath (Join-Path $projectPath ('windows-container\'+$item)) -Destination (Join-Path $toolsPath $item) -Force}
-[IO.File]::WriteAllText((Join-Path $toolsPath 'requirements.txt'),"pyinstaller==6.22.3`n",(New-Object Text.UTF8Encoding($false)))
-$wheelPath=Join-Path $stageFull 'wheels';New-Item -ItemType Directory -Path $wheelPath -Force | Out-Null
-& python.exe -m pip download --only-binary=:all: --platform win_amd64 --python-version 3.13 --dest $wheelPath -r (Join-Path $toolsPath 'requirements.txt')
-if($LASTEXITCODE -ne 0){throw 'Python-Build-Abhängigkeiten nicht vorbereitet.'}
+& (Join-Path $PSScriptRoot 'Stage-AppBuildTools.ps1') -StagePath $stageFull
 @{python='3.13.17';pyinstaller='6.22.3';apktool='3.0.3';javaSource=$javaPath;androidPlatform=35;gradle='8.11.1';created=(Get-Date).ToUniversalTime().ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $toolsPath 'toolchain.json') -Encoding UTF8
 Write-Host ('Build-Kontext vorbereitet: '+$stageFull)

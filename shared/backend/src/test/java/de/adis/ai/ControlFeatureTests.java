@@ -37,7 +37,7 @@ final class ControlFeatureTests {
         var runner=new Sandbox(root.resolve("input-snapshots"),true,files);files.create("source.txt","original");var approval=runner.prepare("print('test')",List.of("source.txt"),"python");
         Files.writeString(files.path("source.txt"),"later edit");
         CoreTests.check(Files.readString(root.resolve("input-snapshots/prepared-"+approval.get("id")+"/source.txt")).equals("original"),"sandbox inputs are frozen on disk without buffering entire projects in RAM");
-        CoreTests.check(approval.get("memory").equals("2g")&&approval.get("language").equals("python"),"script language is retained and RAM remains 2 GiB");
+        CoreTests.check(approval.get("memory").equals("4g")&&approval.get("language").equals("python"),"script language is retained and RAM is configured as 4 GiB");
         CoreTests.rejects(()->runner.prepare("x",List.of(),"unknown"),"unknown script engine rejected");
         Path temporary=root.resolve("input-snapshots").resolve(Store.id());Files.createDirectories(temporary.resolve("nested"));Files.writeString(temporary.resolve("nested/transient.txt"),"temporary");runner.clearJob(temporary);
         CoreTests.check(!Files.exists(temporary)&&Files.readString(files.path("source.txt")).equals("later edit"),"only the completed job directory is cleaned and workspace files are preserved");

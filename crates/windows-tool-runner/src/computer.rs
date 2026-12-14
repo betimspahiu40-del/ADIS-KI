@@ -17,9 +17,11 @@ use {
     serde_json::json,
     windows::{
         Win32::{
-            Foundation::{HWND, LPARAM},
-            System::Com::{
-                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            Foundation::{CloseHandle, HWND, LPARAM, POINT},
+            Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+            System::{
+                Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+                Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
             },
             UI::{
                 Accessibility::{
@@ -30,7 +32,7 @@ use {
                 WindowsAndMessaging::*,
             },
         },
-        core::{BOOL, Interface},
+        core::{BOOL, Interface, PCWSTR, PWSTR, w},
     },
 };
 
@@ -53,6 +55,9 @@ fn target(a: &Value) -> Result<HWND> {
     let hwnd = HWND(value as *mut _);
     unsafe {
         ensure!(IsWindow(Some(hwnd)).as_bool(), "Fenster ist geschlossen");
+        if a["windowApp"].as_str() == Some("Paint") {
+            ensure!(process_executable(hwnd, "mspaint.exe"), "Zielfenster ist nicht Paint");
+        }
         let mut text = [0u16; 512];
         let len = GetWindowTextW(hwnd, &mut text);
         let title = String::from_utf16_lossy(&text[..len.max(0) as usize]).to_lowercase();
@@ -102,8 +107,7 @@ fn integer(value: &Value, field: &str) -> Result<i64> {
         .ok_or_else(|| anyhow!("Ganzzahliger Bildschirmwert fehlt: {field}"))
 }
 #[cfg(windows)]
-fn screen_target(a: &Value) -> Result<Value> {
-    let bounds = &a["bounds"];
+fn screen_bounds(bounds: &Value) -> Result<(i64, i64, i64, i64)> {
     let left = integer(bounds, "x")?;
     let top = integer(bounds, "y")?;
     let width = integer(bounds, "width")?;
@@ -115,8 +119,11 @@ fn screen_target(a: &Value) -> Result<Value> {
             && (1..=131_072).contains(&height),
         "Ungueltige Bildschirmgrenzen"
     );
-    let right = left + width;
-    let bottom = top + height;
+    Ok((left, top, left + width, top + height))
+}
+#[cfg(windows)]
+fn screen_target(a: &Value) -> Result<Value> {
+    let (left, top, right, bottom) = screen_bounds(&a["bounds"])?;
     let point = if !a["x"].is_null() || !a["y"].is_null() {
         let x = integer(a, "x")?;
         let y = integer(a, "y")?;
@@ -192,6 +199,95 @@ fn send(inputs: &[INPUT]) -> Result<()> {
     Ok(())
 }
 #[cfg(windows)]
+fn start_button(bounds: &Value) -> Result<POINT> {
+    unsafe {
+        let bar = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())?;
+        ensure!(IsWindowVisible(bar).as_bool(), "Windows-Taskleiste ist nicht sichtbar");
+        let ui = automation()?;
+        if let Ok(options) = ui.cast::<IUIAutomation2>() {
+            let _ = options.SetConnectionTimeout(250);
+            let _ = options.SetTransactionTimeout(250);
+        }
+        let walker = ui.ControlViewWalker()?;
+        let mut pending = vec![(ui.ElementFromHandle(bar)?, 0)];
+        let mut visited = 0;
+        while let Some((element, depth)) = pending.pop() {
+            visited += 1;
+            if visited > 120 { break; }
+            let name = element.CurrentName().map(|value| value.to_string()).unwrap_or_default();
+            let id = element.CurrentAutomationId().map(|value| value.to_string()).unwrap_or_default();
+            if (id.eq_ignore_ascii_case("StartButton") || name == "Start")
+                && element.CurrentControlType().ok() == Some(windows::Win32::UI::Accessibility::UIA_ButtonControlTypeId)
+                && !element.CurrentIsOffscreen().unwrap_or(BOOL(1)).as_bool()
+            {
+                let rect = element.CurrentBoundingRectangle()?;
+                ensure!(rect.right > rect.left && rect.bottom > rect.top, "Start-Schaltfläche hat keine sichtbare Position");
+                let point = POINT { x: rect.left + (rect.right - rect.left) / 2, y: rect.top + (rect.bottom - rect.top) / 2 };
+                let scoped = screen_target(&json!({"bounds":bounds,"x":point.x,"y":point.y}))?;
+                ensure!(scoped["hwnd"].as_i64() == Some(bar.0 as i64), "Start-Schaltfläche ist verdeckt");
+                return Ok(point);
+            }
+            if depth < 5 && let Ok(first) = walker.GetFirstChildElement(&element) {
+                let mut child = Some(first);
+                for _ in 0..80 {
+                    let Some(node) = child else { break; };
+                    child = walker.GetNextSiblingElement(&node).ok();
+                    pending.push((node, depth + 1));
+                }
+            }
+        }
+        bail!("Sichtbare Windows-Startschaltfläche wurde nicht erkannt")
+    }
+}
+#[cfg(windows)]
+fn process_executable(window: HWND, filename: &str) -> bool {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false; };
+        let mut path = [0u16; 1024];
+        let mut count = path.len() as u32;
+        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut count);
+        let _ = CloseHandle(process);
+        result.is_ok() && String::from_utf16_lossy(&path[..count as usize]).rsplit('\\').next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(filename))
+    }
+}
+#[cfg(windows)]
+fn start_menu_window(window: HWND) -> bool {
+    process_executable(window, "StartMenuExperienceHost.exe")
+}
+#[cfg(windows)]
+fn start_menu_open() -> bool {
+    unsafe extern "system" fn check(window: HWND, result: LPARAM) -> BOOL {
+        unsafe {
+            if !IsWindowVisible(window).as_bool() {
+                return BOOL(1);
+            }
+            let mut title = [0u16; 24];
+            let count = GetWindowTextW(window, &mut title);
+            if count < 5 || !String::from_utf16_lossy(&title[..count as usize]).eq_ignore_ascii_case("start") {
+                return BOOL(1);
+            }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4).is_err()
+                || cloaked != 0 || !start_menu_window(window) {
+                return BOOL(1);
+            }
+            *(result.0 as *mut bool) = true;
+            BOOL(0)
+        }
+    }
+    unsafe {
+        if start_menu_window(GetForegroundWindow()) {
+            return true;
+        }
+        let mut visible = false;
+        let _ = EnumWindows(Some(check), LPARAM(&mut visible as *mut bool as isize));
+        visible
+    }
+}
+#[cfg(windows)]
 fn keyboard(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -207,6 +303,29 @@ fn keyboard(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 #[cfg(windows)]
+fn character_inputs(ch: u16, layout: HKL) -> Vec<INPUT> {
+    // Chromium can discard VK_PACKET. Prefer ordinary printable keys from the
+    // target window's layout. Never synthesize AltGr/Ctrl or command shortcuts.
+    unsafe {
+        let key = VkKeyScanExW(ch, layout);
+        let vk = (key & 0xff) as u16;
+        if ch >= 32 && ch != 127 && key >= 0 && key >> 8 <= 1
+            && (vk == VK_SPACE.0 || (0x30..=0x5a).contains(&vk) || (0xba..=0xe2).contains(&vk))
+            && GetKeyState(i32::from(VK_CAPITAL.0)) & 1 == 0
+        {
+            let scan = MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC, Some(layout)) as u16;
+            let shifted = key >> 8 == 1;
+            let mut keys = Vec::with_capacity(4);
+            if shifted { keys.push(keyboard(VK_SHIFT.0, 0x2a, KEYBD_EVENT_FLAGS(0))); }
+            keys.push(keyboard(vk, scan, KEYBD_EVENT_FLAGS(0)));
+            keys.push(keyboard(vk, scan, KEYEVENTF_KEYUP));
+            if shifted { keys.push(keyboard(VK_SHIFT.0, 0x2a, KEYEVENTF_KEYUP)); }
+            return keys;
+        }
+    }
+    vec![keyboard(0, ch, KEYEVENTF_UNICODE), keyboard(0, ch, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]
+}
+#[cfg(windows)]
 pub fn run(tool: &str, a: &Value) -> Result<Value> {
     if tool == "ui.session" {
         GENERATION.fetch_add(1, Ordering::AcqRel);
@@ -214,7 +333,7 @@ pub fn run(tool: &str, a: &Value) -> Result<Value> {
         return Ok(json!({"active":ACTIVE.load(Ordering::Acquire)}));
     }
     let epoch = GENERATION.load(Ordering::Acquire);
-    if tool.starts_with("mouse.") || tool.starts_with("keyboard.") {
+    if tool.starts_with("mouse.") || tool.starts_with("keyboard.") || tool == "window.focus" {
         ensure!(
             ACTIVE.load(Ordering::Acquire),
             "Computer-Sitzung ist beendet"
@@ -226,10 +345,61 @@ pub fn run(tool: &str, a: &Value) -> Result<Value> {
         unsafe {
             GetWindowRect(hwnd, &mut rect)?;
         }
-        return Ok(json!({"width":rect.right-rect.left,"height":rect.bottom-rect.top}));
+        return Ok(json!({"x":rect.left,"y":rect.top,"width":rect.right-rect.left,"height":rect.bottom-rect.top,
+            "paint":process_executable(hwnd, "mspaint.exe")}));
     }
     if tool == "ui.screenTarget" {
         return screen_target(a);
+    }
+    if tool == "mouse.moveScreen" {
+        let (left, top, right, bottom) = screen_bounds(&a["bounds"])?;
+        let x = integer(a, "x")?;
+        let y = integer(a, "y")?;
+        ensure!(x >= left && x < right && y >= top && y < bottom,
+            "Zielpunkt liegt ausserhalb des freigegebenen Bildschirms");
+        ensure!(ACTIVE.load(Ordering::Acquire) && epoch == GENERATION.load(Ordering::Acquire),
+            "Computer-Sitzung wurde beendet");
+        let mut actual = POINT::default();
+        unsafe {
+            SetCursorPos(i32::try_from(x)?, i32::try_from(y)?)?;
+            GetCursorPos(&mut actual)?;
+        }
+        ensure!(i64::from(actual.x) == x && i64::from(actual.y) == y,
+            "Windows hat die angeforderte Mausposition nicht erreicht");
+        return Ok(json!({"sent":true,"verified":true,"x":actual.x,"y":actual.y}));
+    }
+    if matches!(tool, "ui.startButton" | "ui.clickStart" | "ui.startShortcut" | "ui.startMenuState") {
+        ensure!(ACTIVE.load(Ordering::Acquire), "Computer-Sitzung ist beendet");
+        if tool == "ui.startMenuState" { return Ok(json!({"open": start_menu_open()})); }
+        let point = start_button(&a["bounds"])?;
+        if tool == "ui.startButton" { return Ok(json!({"x":point.x,"y":point.y,"open":start_menu_open()})); }
+        ensure!(i64::from(point.x) == integer(a,"x")? && i64::from(point.y) == integer(a,"y")?, "Start-Schaltfläche hat ihre Position geändert");
+        ensure!(!start_menu_open(), "Das Startmenü ist bereits geöffnet");
+        ensure!(ACTIVE.load(Ordering::Acquire) && epoch == GENERATION.load(Ordering::Acquire), "Computer-Sitzung wurde beendet");
+        if tool == "ui.startShortcut" {
+            let up = KEYEVENTF_KEYUP;
+            send(&[
+                keyboard(VK_CONTROL.0,0,KEYBD_EVENT_FLAGS(0)),
+                keyboard(VK_ESCAPE.0,0,KEYBD_EVENT_FLAGS(0)),
+                keyboard(VK_ESCAPE.0,0,up),
+                keyboard(VK_CONTROL.0,0,up),
+            ])?;
+            return Ok(json!({"sent":true}));
+        }
+        unsafe {
+            SetCursorPos(point.x, point.y)?;
+            let mut actual = POINT::default();
+            GetCursorPos(&mut actual)?;
+            ensure!(actual.x == point.x && actual.y == point.y, "Windows hat die Startschaltfläche nicht erreicht");
+            let click = |flags| INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } },
+            };
+            send(&[click(MOUSEEVENTF_LEFTDOWN)])?;
+            std::thread::sleep(std::time::Duration::from_millis(65));
+            send(&[click(MOUSEEVENTF_LEFTUP)])?;
+        }
+        return Ok(json!({"sent":true,"x":point.x,"y":point.y}));
     }
     unsafe {
         match tool {
@@ -254,10 +424,17 @@ pub fn run(tool: &str, a: &Value) -> Result<Value> {
             }
             "window.focus" => {
                 let hwnd = target(a)?;
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                if GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd).as_bool() {
+                    if let Ok(element) = automation().and_then(|ui| Ok(ui.ElementFromHandle(hwnd)?)) {
+                        let _ = element.SetFocus();
+                    }
+                }
                 ensure!(
-                    SetForegroundWindow(hwnd).as_bool(),
-                    "Windows verweigert Fokuswechsel"
+                    GetForegroundWindow() == hwnd,
+                    "Windows verweigert Fokuswechsel. Das freigegebene Fenster anklicken."
                 );
                 Ok(json!({"focused":true}))
             }
@@ -317,7 +494,9 @@ pub fn run(tool: &str, a: &Value) -> Result<Value> {
             }
             "mouse.move" | "mouse.click" | "mouse.drag" | "mouse.scroll" => {
                 let hwnd = target(a)?;
-                input_allowed(hwnd)?;
+                if tool != "mouse.move" {
+                    input_allowed(hwnd)?;
+                }
                 let x = a["x"].as_i64().unwrap_or(0) as i32;
                 let y = a["y"].as_i64().unwrap_or(0) as i32;
                 let mut r = windows::Win32::Foundation::RECT::default();
@@ -337,6 +516,15 @@ pub fn run(tool: &str, a: &Value) -> Result<Value> {
                     "Zielpunkt ist von einem anderen Fenster verdeckt"
                 );
                 SetCursorPos(r.left + x, r.top + y)?;
+                if tool == "mouse.move" {
+                    let mut actual = windows::Win32::Foundation::POINT::default();
+                    GetCursorPos(&mut actual)?;
+                    ensure!(
+                        actual.x == r.left + x && actual.y == r.top + y,
+                        "Windows hat die angeforderte Mausposition nicht erreicht"
+                    );
+                    return Ok(json!({"sent":true,"verified":true,"x":actual.x,"y":actual.y}));
+                }
                 let mouse = |flags: MOUSE_EVENT_FLAGS, data: u32| INPUT {
                     r#type: INPUT_MOUSE,
                     Anonymous: INPUT_0 {
@@ -379,8 +567,24 @@ pub fn run(tool: &str, a: &Value) -> Result<Value> {
                         x2 >= 0 && y2 >= 0 && x2 < r.right - r.left && y2 < r.bottom - r.top,
                         "Dragziel ausserhalb"
                     );
-                    send(&[mouse(MOUSEEVENTF_LEFTDOWN, 0)])?;
+                    let desktop_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                    let desktop_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                    let desktop_width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                    let desktop_height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                    ensure!(desktop_width > 0 && desktop_height > 0, "Bildschirmgrenzen fehlen");
+                    let motion = |sx: i32, sy: i32, button| {
+                        let scale = |pixel: i32, origin: i32, span: i32|
+                            (((i64::from(pixel - origin) * 65536 + 32768) / i64::from(span)).clamp(0, 65535)) as i32;
+                        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT {
+                            dx: scale(sx, desktop_x, desktop_width), dy: scale(sy, desktop_y, desktop_height),
+                            dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE_NOCOALESCE | button,
+                            ..Default::default()
+                        } } }
+                    };
+                    send(&[motion(r.left + x, r.top + y, MOUSEEVENTF_LEFTDOWN)])?;
                     let movement: Result<()> = (|| {
+                        std::thread::sleep(std::time::Duration::from_millis(32));
+                        ensure!(GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0, "Windows hat die gedrückte Maustaste nicht bestätigt");
                         for i in 1..=15 {
                             ensure!(
                                 GetForegroundWindow() == hwnd,
@@ -403,7 +607,7 @@ pub fn run(tool: &str, a: &Value) -> Result<Value> {
                                 ) == hwnd,
                                 "Dragpfad ist von anderem Fenster verdeckt"
                             );
-                            SetCursorPos(sx, sy)?;
+                            send(&[motion(sx, sy, MOUSE_EVENT_FLAGS(0))])?;
                             std::thread::sleep(std::time::Duration::from_millis(16));
                         }
                         Ok(())
@@ -419,6 +623,7 @@ pub fn run(tool: &str, a: &Value) -> Result<Value> {
                 input_allowed(hwnd)?;
                 let text = a["text"].as_str().ok_or_else(|| anyhow!("Text fehlt"))?;
                 ensure!(text.len() < 8000, "Texteingabe zu lang");
+                let layout = GetKeyboardLayout(GetWindowThreadProcessId(hwnd, None));
                 for ch in text.encode_utf16() {
                     ensure!(
                         GetForegroundWindow() == hwnd,
@@ -429,10 +634,10 @@ pub fn run(tool: &str, a: &Value) -> Result<Value> {
                             && epoch == GENERATION.load(Ordering::Acquire),
                         "Computer-Sitzung abgebrochen"
                     );
-                    send(&[
-                        keyboard(0, ch, KEYEVENTF_UNICODE),
-                        keyboard(0, ch, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
-                    ])?;
+                    ensure!([VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_SHIFT].iter()
+                        .all(|key| GetAsyncKeyState(i32::from(key.0)) >= 0),
+                        "Eingabe gestoppt. Eine Zusatztaste ist gedrückt.");
+                    send(&character_inputs(ch, layout))?;
                 }
                 Ok(json!({"sent":true}))
             }

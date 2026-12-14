@@ -7,6 +7,7 @@ try {
     try {
         [System.Net.ServicePointManager]::ServerCertificateValidationCallback = New-CertificateValidator $config.certificateThumbprint
         $request = [System.Net.HttpWebRequest]::Create('https://localhost:' + $config.port + '/api/v1/shutdown')
+        $request.Proxy = $null
         $request.Method = 'POST'; $request.ContentLength = 0; $request.Timeout = 8000
         $request.Headers.Add('Authorization', 'Bearer ' + (Get-Content (Join-Path $DataRoot 'access.token') -Raw).Trim())
         $response = $request.GetResponse(); $response.Dispose()

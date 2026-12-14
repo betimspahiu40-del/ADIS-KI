@@ -3,15 +3,17 @@ if([Security.Principal.WindowsIdentity]::GetCurrent().Name.Split('\')[-1] -ne 'W
 $utf8=New-Object Text.UTF8Encoding($false)
 [IO.File]::WriteAllText('C:\job\.adis-started','ready',$utf8)
 $OutputEncoding=[Console]::OutputEncoding=$utf8
-$env:JAVA_HOME='C:\tools\jdk';$env:ANDROID_HOME='C:\tools\android';$env:ANDROID_SDK_ROOT=$env:ANDROID_HOME
-$env:DOTNET_ROOT='C:\dotnet';$env:DOTNET_CLI_TELEMETRY_OPTOUT='1';$env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1';$env:PYTHONUTF8='1';$env:PYTHONDONTWRITEBYTECODE='1';$env:JAVA_TOOL_OPTIONS='-Xmx384m'
-$env:PATH='C:\tools\python;C:\tools\python\Scripts;C:\tools\jdk\bin;C:\tools\android\build-tools\35.0.0;C:\tools\gradle\bin;C:\dotnet;'+$env:PATH
+$env:JAVA_HOME='C:\tools\jdk';$env:GRADLE_HOME='C:\tools\gradle';$env:ANDROID_HOME='C:\tools\android';$env:ANDROID_SDK_ROOT=$env:ANDROID_HOME
+$env:DOTNET_ROOT='C:\dotnet';$env:DOTNET_CLI_TELEMETRY_OPTOUT='1';$env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1';$env:PYTHONUTF8='1';$env:PYTHONDONTWRITEBYTECODE='1';$env:JAVA_TOOL_OPTIONS='-Xmx1024m'
+$env:PATH='C:\tools\node;C:\tools\python;C:\tools\python\Scripts;C:\tools\jdk\bin;C:\tools\android\build-tools\35.0.0;C:\tools\gradle\bin;C:\dotnet;'+$env:PATH
 $env:GRADLE_USER_HOME='C:\job\.gradle-home'
 $process=$null;$exitCode=-1;$output=''
 try{
     New-Item -ItemType Directory -Path 'C:\job\output',$env:GRADLE_USER_HOME -Force | Out-Null
     $cache='C:\tools\gradle-home\caches\modules-2'
     if(Test-Path -LiteralPath $cache){& robocopy.exe $cache (Join-Path $env:GRADLE_USER_HOME 'caches\modules-2') /E /R:0 /W:0 /NFL /NDL /NJH /NJS /NP /XJ | Out-Null;if($LASTEXITCODE -ge 8){throw 'Offline-Gradle-Cache konnte nicht bereitgestellt werden.'}}
+    $apiJar='C:\tools\gradle-home\caches\8.11.1\generated-gradle-jars\gradle-api-8.11.1.jar'
+    if(Test-Path -LiteralPath $apiJar -PathType Leaf){$apiTarget=Join-Path $env:GRADLE_USER_HOME 'caches\8.11.1\generated-gradle-jars';New-Item -ItemType Directory -Path $apiTarget -Force | Out-Null;Copy-Item -LiteralPath $apiJar -Destination $apiTarget}
     $job=Get-Content -LiteralPath C:\job\.adis-job.json -Raw | ConvertFrom-Json
     switch($job.language){
         'powershell' {$exe='powershell.exe';$arguments=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','C:\job\main.ps1')}
@@ -20,7 +22,7 @@ try{
         default {throw 'Ungültige Skriptsprache'}
     }
     $startInfo=New-Object Diagnostics.ProcessStartInfo
-    $startInfo.FileName=$exe;$startInfo.Arguments=$arguments -join ' ';$startInfo.WorkingDirectory='C:\job';$startInfo.UseShellExecute=$false;$startInfo.CreateNoWindow=$true;$startInfo.RedirectStandardOutput=$true;$startInfo.RedirectStandardError=$true
+    $startInfo.FileName=$exe;$startInfo.Arguments=$arguments -join ' ';$startInfo.WorkingDirectory='C:\job\input';$startInfo.UseShellExecute=$false;$startInfo.CreateNoWindow=$true;$startInfo.RedirectStandardOutput=$true;$startInfo.RedirectStandardError=$true
     $process=New-Object Diagnostics.Process;$process.StartInfo=$startInfo
     $stdout=[IO.File]::Open('C:\job\.adis-stdout',[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
     $stderr=[IO.File]::Open('C:\job\.adis-stderr',[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)

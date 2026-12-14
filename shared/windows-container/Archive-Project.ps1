@@ -1,11 +1,13 @@
-param([Parameter(Mandatory=$true)][string]$Project)
+param([Parameter(Mandatory=$true)][string]$Project,[string]$Name='')
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath($Project).TrimEnd('\')
 if(-not $root.StartsWith('C:\job\',[StringComparison]::OrdinalIgnoreCase)){throw 'Quellprojekt muss unter C:\job liegen.'}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 $stem=([IO.Path]::GetFileName($root) -replace '[^A-Za-z0-9_-]','_')
-$archive='C:\job\output\source-'+$stem+'-'+[Guid]::NewGuid().ToString('N').Substring(0,8)+'.zip'
+if($Name -and $Name -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$'){throw 'Ungueltiger ZIP-Dateiname.'}
+if(-not $Name){$Name='source-'+$stem+'-'+[Guid]::NewGuid().ToString('N').Substring(0,8)}
+$archive=Join-Path 'C:\job\output' ($Name+'.zip')
 $stream=[IO.File]::Open($archive,[IO.FileMode]::CreateNew)
 $zip=New-Object IO.Compression.ZipArchive($stream,[IO.Compression.ZipArchiveMode]::Create)
 try{

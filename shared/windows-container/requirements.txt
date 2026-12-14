@@ -1,0 +1,5 @@
+pyinstaller==6.22.3
+requests==2.34.2
+Pillow==13.0.0
+pytest==9.2.0
+ruff==0.17.6

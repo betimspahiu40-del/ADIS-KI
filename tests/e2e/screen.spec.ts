@@ -70,6 +70,13 @@ test("whole-monitor capture, native input and blue sharing overlay", async () =>
           '(()=>{const r=document.querySelector("button").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()',
         );
         const bounds = f.getBounds();
+        const field = await f.webContents.executeJavaScript(
+          '(()=>{const r=document.querySelector("input").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()',
+        );
+        const input = screen.dipToScreenPoint({
+          x: bounds.x + field.x,
+          y: bounds.y + field.y,
+        });
         const point = screen.dipToScreenPoint({
           x: bounds.x + r.x,
           y: bounds.y + r.y,
@@ -77,6 +84,8 @@ test("whole-monitor capture, native input and blue sharing overlay", async () =>
         return {
           display: String(d.id),
           monitor: screen.dipToScreenRect(null, d.bounds),
+          input,
+          hwnd: f.getNativeWindowHandle().readUInt32LE(),
           point,
         };
       },
@@ -125,6 +134,19 @@ test("whole-monitor capture, native input and blue sharing overlay", async () =>
       window.adis.invoke("computer.capture"),
     );
     expect(capture.ok).toBe(true);
+    // The consent dialog has just had focus. Target the field on the actual
+    // captured monitor before typing, rather than relying on HTML autofocus.
+    const field = await page.evaluate(
+      (point) => window.adis.invoke("tool.run", { tool: "mouse.click", args: point }),
+      {
+        x: Math.round((position.input.x-position.monitor.x)/position.monitor.width*capture.value.width),
+        y: Math.round((position.input.y-position.monitor.y)/position.monitor.height*capture.value.height),
+      },
+    );
+    expect(field.value.ok, JSON.stringify(field)).toBe(true);
+    const focus = await page.evaluate(() => window.adis.invoke("tool.run", { tool: "ui.inspect", args: {} }));
+    expect(focus.value.result.nodes.some((n: any) => n.name === "ADIS Monitor Fixture")).toBe(true);
+    await page.evaluate(() => window.adis.invoke("computer.capture"));
     const text = await page.evaluate(() =>
       window.adis.invoke("tool.run", {
         tool: "keyboard.type",

@@ -7,6 +7,50 @@ function Write-Lifecycle([string]$Event,$Details){
     $record=[ordered]@{at=(Get-Date).ToUniversalTime().ToString('o');event=$Event;details=$Details}
     ($record | ConvertTo-Json -Compress -Depth 4) | Add-Content -LiteralPath $lifecycle -Encoding UTF8
 }
+function Get-BackendArchiveHash([string]$Path){
+    $stream=[IO.File]::OpenRead($Path)
+    $digest=[Security.Cryptography.SHA256]::Create()
+    try {return [BitConverter]::ToString($digest.ComputeHash($stream)).Replace('-','')}
+    finally {$digest.Dispose();$stream.Dispose()}
+}
+function Install-PendingBackend {
+    $jar=Join-Path $ProjectRoot 'backend\build\adis-backend.jar'
+    $manifestPath=$jar+'.pending.json'
+    if(-not (Test-Path -LiteralPath $manifestPath)){return}
+    try {
+        $manifestFile=Get-Item -LiteralPath $manifestPath -ErrorAction Stop
+        if($manifestFile.PSIsContainer -or $manifestFile.Length -gt 4096 -or
+            ($manifestFile.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            throw 'Die vorbereitete Update-Beschreibung ist ungültig.'
+        }
+        $manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+        if($manifest.previousSha256 -notmatch '^[a-fA-F0-9]{64}$' -or
+            $manifest.sha256 -notmatch '^[a-fA-F0-9]{64}$'){
+            throw 'Die Prüfsummen des vorbereiteten Backends sind ungültig.'
+        }
+        $current=Get-Item -LiteralPath $jar -ErrorAction Stop
+        if($current.PSIsContainer -or ($current.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            throw 'Das aktuelle Backend-Archiv ist ungültig.'
+        }
+        $currentHash=Get-BackendArchiveHash $jar
+        if($currentHash -ne $manifest.sha256){
+            if($currentHash -ne $manifest.previousSha256){
+                throw 'Seit der Vorbereitung wurde bereits ein anderes Backend eingespielt.'
+            }
+            $pending=Get-Item -LiteralPath ($jar+'.pending') -ErrorAction Stop
+            if($pending.PSIsContainer -or ($pending.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                (Get-BackendArchiveHash $pending.FullName) -ne $manifest.sha256){
+                throw 'Das vorbereitete Backend-Archiv hat eine ungültige Prüfsumme.'
+            }
+            $backup='adis-backend.previous-'+[Guid]::NewGuid().ToString('N')+'.jar'
+            [IO.File]::Replace($pending.FullName,$jar,(Join-Path $current.DirectoryName $backup))
+            Write-Lifecycle 'update-installed' @{sha256=$manifest.sha256;priorSha256=$currentHash;backup=$backup}
+        }
+        Remove-Item -LiteralPath $manifestPath -ErrorAction Stop
+    } catch {
+        Write-Lifecycle 'update-skipped' @{reason=$_.Exception.Message}
+    }
+}
 function Invoke-BackendOnce {
     $process=$null;$stdout=$null;$stderr=$null
     try {
@@ -30,7 +74,9 @@ function Invoke-BackendOnce {
     $process.Id | Set-Content -LiteralPath (Join-Path $DataRoot 'backend.pid')
     Write-Lifecycle 'started' @{pid=$process.Id;runnerPid=$PID;heapMiB=768}
     $outTask=$process.StandardOutput.BaseStream.CopyToAsync($stdout);$errTask=$process.StandardError.BaseStream.CopyToAsync($stderr)
-    $process.WaitForExit();$outTask.GetAwaiter().GetResult();$errTask.GetAwaiter().GetResult()
+    $process.WaitForExit()
+    [void]$outTask.GetAwaiter().GetResult()
+    [void]$errTask.GetAwaiter().GetResult()
     $code=[int]$process.ExitCode
     Write-Lifecycle 'exited' @{pid=$process.Id;exitCode=$code;stopRequested=(Test-Path -LiteralPath (Join-Path $DataRoot 'backend.stop'))}
     return $code
@@ -48,6 +94,7 @@ try {
         $ollamaProcess.Id | Set-Content -LiteralPath (Join-Path $DataRoot 'ollama.pid')
     }
     try{Test-Backend $config | Out-Null;Write-Lifecycle 'already-running' @{};exit 0}catch{}
+    Install-PendingBackend
     $failures=0
     while(-not(Test-Path -LiteralPath (Join-Path $DataRoot 'backend.stop'))){
         $started=Get-Date

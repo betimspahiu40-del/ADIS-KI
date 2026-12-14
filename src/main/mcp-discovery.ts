@@ -24,6 +24,7 @@ const ImportEntry = z
     type: z.enum(["stdio", "http", "streamable-http"]).optional(),
     command: z.string().max(2000).optional(),
     args: z.array(z.string().max(2000)).max(100).default([]),
+    cwd: z.string().min(1).max(2000).optional(),
     env: McpEnvironmentSchema.optional(),
     url: z.string().url().max(2000).optional(),
     allowedTools: z.array(z.string().min(1).max(100)).max(200).default([]),
@@ -108,6 +109,7 @@ export function parseMcpImport(input: string): McpDraft[] {
         ? {
             command: entry.command,
             args: entry.args,
+            ...(entry.cwd ? { cwd: entry.cwd } : {}),
             ...(entry.env ? { env: entry.env } : {}),
           }
         : { url: entry.url }),
@@ -204,12 +206,17 @@ export async function resolveMcpExecutable(
 export async function validateMcpConfig<T extends McpDraft>(
   config: T,
 ): Promise<T> {
-  if (config.transport === "stdio")
+  if (config.transport === "stdio") {
+    const cwd = config.cwd;
+    if (cwd && (!path.isAbsolute(cwd) || !(await stat(cwd).catch(() => null))?.isDirectory()))
+      throw new Error("Das MCP-Arbeitsverzeichnis wurde nicht gefunden");
     return {
       ...config,
       command: await resolveMcpExecutable(config.command || ""),
       args: config.args || [],
+      ...(cwd ? { cwd: await realpath(cwd) } : {}),
     };
+  }
   const url = new URL(config.url || "");
   if (url.username || url.password)
     throw new Error("MCP-Zugangsdaten gehören nicht in URLs");

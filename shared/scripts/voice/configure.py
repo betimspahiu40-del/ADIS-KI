@@ -11,5 +11,7 @@ def physical(path):
         return buffer.value.removeprefix('\\\\?\\')
 project=pathlib.Path(sys.argv[1]).resolve();model=pathlib.Path(sys.argv[2])
 config={'python':physical(sys.executable),'worker':str(project/'scripts/voice/worker.py'),'model':physical(model),'engine':'piper-tts==1.8.0','voice':'de_DE-thorsten-high'}
+if len(sys.argv)>3:
+    config['ffmpeg']=physical(sys.argv[3])
 (project/'.data/voice-runtime.json').write_text(json.dumps(config,indent=2),encoding='utf-8')
 print('Piper configured with physical executable/model paths. No external TTS service.')

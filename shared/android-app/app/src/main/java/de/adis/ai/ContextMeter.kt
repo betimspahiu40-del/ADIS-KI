@@ -24,7 +24,7 @@ import java.util.Locale
     val colors=MaterialTheme.colorScheme
     val percent=(usage?.optDouble("percent",0.0)?:0.0).coerceIn(0.0,100.0)
     val progress by animateFloatAsState((percent/100).toFloat(),tween(450),label="Kontextfüllung")
-    val format=remember{NumberFormat.getIntegerInstance(Locale.GERMANY)}
+    val format=remember(Locale.getDefault()){NumberFormat.getIntegerInstance(Locale.getDefault())}
     val tint=if(percent>=90)colors.tertiary else colors.primary
     IconButton(onClick={open=true},modifier=Modifier.size(40.dp).semantics{contentDescription="Kontextnutzung anzeigen"}){
         Box(Modifier.size(32.dp),contentAlignment=Alignment.Center){
@@ -38,6 +38,8 @@ import java.util.Locale
     if(open)AlertDialog(onDismissRequest={open=false},title={Text("Kontext")},text={Column(verticalArrangement=Arrangement.spacedBy(14.dp)){
         Text((usage?.let{format.format(it.optLong("usedTokens"))}?:"—")+" / "+format.format(usage?.optInt("capacityTokens",capacity)?:capacity)+" Tokens",fontWeight=FontWeight.SemiBold,fontSize=22.sp)
         LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth(),color=tint)
+        if(usage!=null && usage.optInt("capacityTokens",capacity)!=capacity)
+            Text("Einstellung für neue Anfragen · ${format.format(capacity)} Tokens",fontSize=13.sp)
         Text(if(usage==null)"Die Nutzung wird bei der nächsten Antwort ermittelt." else (if(usage.optBoolean("estimated",true))"Geschätzte Nutzung" else "Vom Modell gemeldete Nutzung")+" · ${percent.toInt()}%")
         Text(if(usage?.optString("phase")=="compacting")"Kontext wird gerade komprimiert …" else "Bei 90% wird automatisch komprimiert. Der Auftrag läuft anschließend weiter.")
         Text("Der vollständige Chat bleibt erhalten. Frühere Details kann die KI gezielt nachlesen. Du kannst den Auftrag jederzeit stoppen.",fontSize=12.sp,color=colors.onSurfaceVariant)

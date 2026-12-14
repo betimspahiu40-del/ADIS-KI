@@ -5,7 +5,72 @@ import java.net.*;import java.nio.charset.StandardCharsets;import java.util.*;im
 
 /** Regression coverage for real-world large MCP catalogs and streaming calls. */
 final class DesktopContextTests {
-    static void run()throws Exception {prefix();context();streaming();qwenTransport();mcpRouting();boundTools();}
+    static void run()throws Exception {prefix();context();streaming();qwenTransport();mcpRouting();boundTools();fileWriting();fileRevisions();}
+    static void fileRevisions()throws Exception {
+        var revisions=new DesktopFileRevisions();
+        String old="a".repeat(64),next="b".repeat(64);
+        var read=DesktopBridge.readFileRequest(Json.obj("path","./one.js"));
+        revisions.observe(read,Json.obj("ok",true,"output",Json.write(Json.obj("result",
+                Json.obj("content","actual","sha256",old,"offset",0,"truncated",false)))));
+        var batch=DesktopBridge.writeFilesRequest(Json.obj("files",List.of(
+                Json.obj("path","one.js","content","changed","expectedHash","invented"),
+                Json.obj("path","new.js","content","new","expectedHash",null))));
+        var files=Json.list(Json.map(revisions.bind(batch).get("arguments")).get("files"));
+        CoreTests.check(old.equals(Json.map(files.get(0)).get("expectedHash"))&&Json.map(files.get(1)).get("expectedHash")==null,
+                "desktop batch uses the confirmed hash for the existing file and leaves the new file hash empty");
+        revisions.observe(batch,Json.obj("ok",false,"output",Json.write(Json.obj("result",Json.obj("files",List.of(
+                Json.obj("path","one.js","ok",true,"result",Json.obj("sha256",next)),
+                Json.obj("path","new.js","ok",false,"error","conflict")))))));
+        files=Json.list(Json.map(revisions.bind(batch).get("arguments")).get("files"));
+        CoreTests.check(next.equals(Json.map(files.get(0)).get("expectedHash"))&&Json.map(files.get(1)).get("expectedHash")==null,
+                "partial desktop batch remembers the written revision only for the confirmed file");
+        revisions.observe(Json.obj("action","file.write","arguments",Json.obj("path","one.js")),Json.obj("ok",false,"output","conflict"));
+        CoreTests.check(revisions.bind(batch).equals(batch)&&new DesktopFileRevisions().bind(batch).equals(batch),
+                "a conflict clears the cached revision and revisions never cross turns");
+        revisions.observe(read,Json.obj("ok",true,"output",Json.write(Json.obj("result",
+                Json.obj("content","excerpt","sha256",old,"offset",100,"truncated",true)))));
+        files=Json.list(Json.map(revisions.bind(batch).get("arguments")).get("files"));
+        CoreTests.check(old.equals(Json.map(files.get(0)).get("expectedHash")),
+                "a verified range read supplies the whole-file hash returned by the desktop runner");
+    }
+    static void fileWriting()throws Exception {
+        CoreTests.check(DesktopBridge.fileTask("Erstelle eine Offline-App im Projekt")&&
+                !DesktopBridge.fileTask("Was steht in dieser Datei?"),"desktop file transport is selected for building, not reading");
+        CoreTests.check(DesktopUiVerification.forRequest("Korrigiere die App: Der Klick auf den Button funktioniert nicht. Bearbeite app.js.")==null,
+                "describing a broken button in a source repair does not open a screen-sharing session");
+        CoreTests.check(DesktopUiVerification.forRequest("Erstelle die App und klicke danach auf den Button im Testfenster.")!=null,
+                "an explicit input request after app creation still requires actual desktop verification");
+        var files=List.of(Json.obj("path","index.html","content","<h1>Werkstatt</h1>","expectedHash",null),
+                Json.obj("path","app.js","content","const local = true;"));
+        var args=Json.obj("files",files);
+        var request=DesktopBridge.writeFilesRequest(args);
+        CoreTests.check("file.writeBatch".equals(request.get("action"))&&args.equals(request.get("arguments")),
+                "validated file writes use the original scoped desktop batch action");
+        CoreTests.rejects(()->DesktopBridge.writeFilesRequest(Json.obj("files",List.of())),
+                "desktop file write requires at least one complete file");
+        CoreTests.rejects(()->DesktopBridge.writeFilesRequest(Json.obj("files",List.of(Json.obj("path","app.js")))),
+                "desktop file write rejects missing content");
+        CoreTests.rejects(()->DesktopBridge.writeFilesRequest(Json.obj("files",List.of(Json.obj(
+                "path","app.js","content","actual","expectedHash",17)))),
+                "desktop file write rejects an invalid concurrency hash before contacting the client");
+        CoreTests.check(DesktopBridge.readFileRequest(Json.obj("path","app.js")).equals(
+                Json.obj("action","file.read","arguments",Json.obj("path","app.js"))),
+                "desktop file reads keep the existing scoped runner action and use one relative path");
+        CoreTests.rejects(()->DesktopBridge.readFileRequest(Json.obj("path",List.of("index.html","app.js"))),
+                "desktop file read schema rejects a list in the path argument");
+        var workspace=java.nio.file.Path.of("workspace").toAbsolutePath();
+        var absolute=DesktopBridge.readFileRequest(Json.obj("path",workspace.resolve("app.js").toString()));
+        CoreTests.check(Json.map(DesktopBridge.scopeFileRequest(absolute,workspace.toString()).get("arguments")).get("path").equals("app.js"),
+                "an absolute path inside the active project becomes a relative runner path");
+        var outside=DesktopBridge.readFileRequest(Json.obj("path",workspace.resolve("../private.txt").toString()));
+        CoreTests.rejects(()->DesktopBridge.scopeFileRequest(outside,workspace.toString()),
+                "scope conversion does not accept a path outside the active project");
+        var batch=DesktopBridge.writeFilesRequest(Json.obj("files",List.of(Json.obj(
+                "path",workspace.resolve("index.html").toString(),"content","actual"),files.get(1))));
+        var scoped=Json.list(Json.map(DesktopBridge.scopeFileRequest(batch,workspace.toString()).get("arguments")).get("files"));
+        CoreTests.check(Json.map(scoped.get(0)).get("path").equals("index.html")&&scoped.get(1).equals(files.get(1)),
+                "batch normalization preserves the companion file and the batch write action");
+    }
     static void prefix()throws Exception {
         var defs=List.<Object>of(DesktopBridge.definition());
         String call=Json.write(Json.obj("calls",List.of(Json.obj("name","desktop_tool","arguments",Json.obj("action","shell.exec","arguments",Json.obj("script","literal ] } \\\" [ {", "shell","cmd"))))));
@@ -62,7 +127,7 @@ final class DesktopContextTests {
         try{var result=new Ollama("http://127.0.0.1:"+mock.getAddress().getPort()).chat("qwen3.5:4b",List.of(Json.obj("role","user","content","read MCP")),Json.obj("desktopReasoning","ultra","num_ctx",8192),List.of(DesktopBridge.definition()),s->{},new AtomicBoolean());
             CoreTests.check(requests.size()==3&&requests.stream().noneMatch(r->r.containsKey("tools")),"Qwen desktop bypasses unreliable native XML from its first step");
             CoreTests.check(Boolean.FALSE.equals(requests.get(0).get("think"))&&Boolean.FALSE.equals(Json.map(result.get("reasoningProfile")).get("effectiveNativeThink")),"Qwen structured compatibility mode is reported honestly instead of claiming active native thinking");
-            CoreTests.check(requests.get(0).get("format") instanceof Map<?,?>&&"json".equals(requests.get(2).get("format")),"exhausted schema generation tries a distinct JSON mode while retaining runtime validation");
+            CoreTests.check(requests.get(0).get("format") instanceof Map<?,?>&&requests.get(2).get("format") instanceof Map<?,?>&&!requests.get(0).get("format").equals(requests.get(2).get("format")),"exhausted schema generation tries a distinct compact envelope while retaining runtime validation");
             CoreTests.check(Json.integer(Json.map(requests.get(1).get("options")),"num_ctx",0)==8192&&Boolean.FALSE.equals(requests.get(1).get("think")),"generation recovery preserves the reported context capacity and avoids exhausted thinking");
             CoreTests.check(Json.bool(result,"generationRecovery",false)&&Json.bool(result,"earlyValidatedCall",false),"recovery returns exactly one fully validated call without executing any failed prefix");
         }finally{mock.stop(0);}

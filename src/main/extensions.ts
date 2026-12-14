@@ -17,6 +17,7 @@ export const McpSchema = z
     transport: z.enum(["stdio", "http"]),
     command: z.string().max(2000).optional(),
     args: z.array(z.string().max(2000)).max(50).optional(),
+    cwd: z.string().min(1).max(2000).optional(),
     env: McpEnvironmentSchema.optional(),
     url: z.string().url().optional(),
     allowedTools: z.array(z.string().max(100)).max(200),
@@ -53,6 +54,13 @@ export class Extensions {
   clients = new Map<string, Client>();
   private descriptions = new Map<string, McpDescription>();
   private errors = new Map<string, string>();
+  private connectionKeys = new Map<string, string>();
+  matches(config: McpConfig) {
+    return this.clients.has(config.id) && this.connectionKeys.get(config.id) === this.connectionKey(config);
+  }
+  private connectionKey(config: McpConfig) {
+    return JSON.stringify({ transport: config.transport, command: config.command, args: config.args, cwd:config.cwd, url: config.url, env: config.env });
+  }
   async connect(config: McpConfig, signal?: AbortSignal) {
     signal?.throwIfAborted();
     config = await validateMcpConfig(config);
@@ -71,9 +79,11 @@ export class Extensions {
         .slice(-2000);
     };
     client.onclose = () => {
-      if (this.clients.get(config.id) === client)
+      if (this.clients.get(config.id) === client) {
         this.clients.delete(config.id);
-      this.descriptions.delete(config.id);
+        this.descriptions.delete(config.id);
+        this.connectionKeys.delete(config.id);
+      }
     };
     client.onerror = (error) =>
       this.errors.set(config.id, redact(error.message));
@@ -108,6 +118,7 @@ export class Extensions {
         const transport = new StdioClientTransport({
           command: config.command,
           args: config.args || [],
+          cwd: config.cwd,
           env: config.env,
           stderr: "pipe",
         });
@@ -117,6 +128,7 @@ export class Extensions {
         await client.connect(transport, { timeout: 20000, signal });
       }
       this.clients.set(config.id, client);
+      this.connectionKeys.set(config.id, this.connectionKey(config));
       this.errors.delete(config.id);
       return this.describe(config.id);
     } catch (error) {
@@ -130,9 +142,11 @@ export class Extensions {
       throw new Error("MCP-Verbindung fehlgeschlagen: " + message);
     }
   }
-  async describe(id: string) {
+  async describe(id: string, refresh = false) {
     const c = this.clients.get(id);
     if (!c) throw new Error("MCP ist getrennt");
+    const cached = this.descriptions.get(id);
+    if (cached && !refresh) return cached;
     const caps = c.getServerCapabilities();
     const description: McpDescription = {
       capabilities: caps,
@@ -218,6 +232,7 @@ export class Extensions {
   }
   async disconnect(id: string) {
     this.descriptions.delete(id);
+    this.connectionKeys.delete(id);
     const c = this.clients.get(id);
     if (c) {
       this.clients.delete(id);

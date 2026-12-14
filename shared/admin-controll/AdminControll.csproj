@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Admin Controll</AssemblyName>
+    <RootNamespace>Adis.AdminControll</RootNamespace>
+    <AdisSshBridge>$(MSBuildProjectDirectory)/obj/adis-ssh-bridge.exe</AdisSshBridge>
+    <AdisSandboxSshZip Condition="'$(AdisSandboxSshZip)' == ''">$(MSBuildProjectDirectory)/../.data/sandbox-openssh-10.4-qa/OpenSSH-Win64.zip</AdisSandboxSshZip>
+    <GoExecutable Condition="'$(GoExecutable)' == '' and Exists('$(MSBuildProjectDirectory)/../.data/admin-controll-tools/go/bin/go.exe')">$(MSBuildProjectDirectory)/../.data/admin-controll-tools/go/bin/go.exe</GoExecutable>
+    <GoExecutable Condition="'$(GoExecutable)' == ''">go.exe</GoExecutable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <EmbeddedResource Include="SandboxControl.ps1" />
+    <EmbeddedResource Include="SandboxMemoryMonitor.ps1" />
+    <EmbeddedResource Include="SandboxScreen.ps1" />
+    <EmbeddedResource Include="AndroidEmulatorPreview.py" />
+    <EmbeddedResource Include="SandboxSsh.ps1" />
+    <EmbeddedResource Include="$(AdisSandboxSshZip)" LogicalName="Adis.AdminControll.SandboxOpenSSH.zip" Condition="Exists('$(AdisSandboxSshZip)')" />
+    <EmbeddedResource Include="$(AdisSshBridge)" LogicalName="Adis.AdminControll.AdisSshBridge.exe" />
+    <AdisSshSources Include="ssh-bridge/*.go;ssh-bridge/go.mod;ssh-bridge/go.sum" />
+  </ItemGroup>
+  <Target Name="BuildAdisSshBridge" BeforeTargets="PrepareForBuild" Inputs="@(AdisSshSources)" Outputs="$(AdisSshBridge)">
+    <MakeDir Directories="$(MSBuildProjectDirectory)/obj" />
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)/ssh-bridge"
+      EnvironmentVariables="CGO_ENABLED=0;GOOS=windows;GOARCH=amd64"
+      Command="&quot;$(GoExecutable)&quot; build -trimpath -o &quot;$(AdisSshBridge)&quot; ." />
+  </Target>
+  <Target Name="UseOnlyWinFormsWebView" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+</Project>
