@@ -24,19 +24,19 @@ fun VoicePreferencesPanel(connection: Connection, connected: Boolean) {
     DisposableEffect(player) { onDispose { player.stop() } }
     LaunchedEffect(connection, connected, refresh) {
         catalog = null
-        message = if (connected) "Stimmen werden geladen …" else "Verbinde zuerst dein Backend."
+        message = if (connected) "Stimmen werden geladen …" else ui("Verbinde zuerst dein Backend.")
         if (!connected) return@LaunchedEffect
         val api = Api(connection)
         try {
             val response = api.json("/voice") as JSONObject
-            val saved = response.optJSONObject("preferences") ?: error("Das Backend benötigt das Stimmen-Update.")
+            val saved = response.optJSONObject("preferences") ?: error(ui("Das Backend benötigt das Stimmen-Update."))
             response.getJSONArray("available")
             response.getJSONArray("presets")
             options = saved
             catalog = response
-            message = if (response.optBoolean("ready")) "" else "Piper muss am Laptop eingerichtet sein."
+            message = if (response.optBoolean("ready")) "" else ui("Piper muss am Laptop eingerichtet sein.")
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { message = e.message ?: "Stimmen konnten nicht geladen werden." }
+        catch (e: Exception) { message = e.message ?: ui("Stimmen konnten nicht geladen werden.") }
         finally { api.close() }
     }
     fun change(key: String, value: Any) {
@@ -44,7 +44,7 @@ fun VoicePreferencesPanel(connection: Connection, connected: Boolean) {
         message = ""
     }
     Panel {
-        Text("Stimme ändern", style = MaterialTheme.typography.titleMedium)
+        Text(ui("Stimme ändern"), style = MaterialTheme.typography.titleMedium)
         val voices = catalog
         if (voices != null) {
             val available = voices.getJSONArray("available")
@@ -57,7 +57,7 @@ fun VoicePreferencesPanel(connection: Connection, connected: Boolean) {
                     label = { Text(preset.getString("label")) }, enabled = !busy && id in ids)
             }
             FilterChip(options.optString("preset") == "custom", { change("preset", "custom") },
-                label = { Text("Eigene Stimme einstellen") }, enabled = !busy && "male" in ids)
+                label = { Text(ui("Eigene Stimme einstellen")) }, enabled = !busy && "male" in ids)
             if (options.optString("preset") == "custom") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(options.optString("base") == "male", {
@@ -68,47 +68,47 @@ fun VoicePreferencesPanel(connection: Connection, connected: Boolean) {
                     }, label = { Text("Kerstin") }, enabled = !busy && "female" in ids)
                 }
                 if (options.optString("base") == "male") {
-                    Text("Stimmung")
-                    listOf("neutral" to "Klar", "friendly" to "Freundlich", "calm" to "Ruhig", "angry" to "Verärgert").forEach { (id, label) ->
+                    Text(ui("Stimmung"))
+                    listOf("neutral" to ui("Klar"), "friendly" to ui("Freundlich"), "calm" to ui("Ruhig"), "angry" to ui("Verärgert")).forEach { (id, label) ->
                         FilterChip(options.optString("tone") == id, { change("tone", id) },
                             label = { Text(label) }, enabled = !busy && (id == "neutral" || id in ids))
                     }
                 }
                 if (voices.optBoolean("pitchAvailable")) {
-                    VoiceSlider("Tonhöhe", options.optDouble("pitch",0.0), -4f..4f, !busy, " HT") { change("pitch", it) }
+                    VoiceSlider(ui("Tonhöhe"), options.optDouble("pitch",0.0), -4f..4f, !busy, " HT") { change("pitch", it) }
                 }
-                VoiceSlider("Tempo", options.optDouble("speed",.96)*100, 80f..120f, !busy) { change("speed",it/100) }
-                VoiceSlider("Lautstärke", options.optDouble("volume",1.0)*100, 65f..125f, !busy) { change("volume",it/100) }
-                VoiceSlider("Betonung", options.optDouble("emphasis",1.0)*100, 70f..130f, !busy) { change("emphasis",it/100) }
+                VoiceSlider(ui("Tempo"), options.optDouble("speed",.96)*100, 80f..120f, !busy) { change("speed",it/100) }
+                VoiceSlider(ui("Lautstärke"), options.optDouble("volume",1.0)*100, 65f..125f, !busy) { change("volume",it/100) }
+                VoiceSlider(ui("Betonung"), options.optDouble("emphasis",1.0)*100, 70f..130f, !busy) { change("emphasis",it/100) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = connected && !busy && voices.optBoolean("ready"), onClick = {
                     scope.launch {
                         busy = true
-                        message = "Hörprobe wird vorbereitet …"
-                        try { player.say(connection, "Hallo, ich bin ADIS. Schön, dass du da bist.", options); message = "" }
+                        message = ui("Hörprobe wird vorbereitet …")
+                        try { player.say(connection, ui("Hallo, ich bin ADIS. Schön, dass du da bist."), options); message = "" }
                         catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { message = e.message ?: "Hörprobe fehlgeschlagen." }
+                        catch (e: Exception) { message = e.message ?: ui("Hörprobe fehlgeschlagen.") }
                         finally { busy = false }
                     }
-                }) { Text("Hörprobe") }
+                }) { Text(ui("Hörprobe")) }
                 Button(enabled = connected && !busy && voices.optBoolean("ready"), onClick = {
                     scope.launch {
                         busy = true
                         val api = Api(connection)
                         try {
                             options = api.json("/voice/preferences","PUT",options) as JSONObject
-                            message = "Stimme gespeichert"
+                            message = ui("Stimme gespeichert")
                         } catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { message = e.message ?: "Speichern fehlgeschlagen." }
+                        catch (e: Exception) { message = e.message ?: ui("Speichern fehlgeschlagen.") }
                         finally { api.close(); busy = false }
                     }
-                }) { Text("Speichern") }
+                }) { Text(ui("Speichern")) }
             }
         } else if (connected && message != "Stimmen werden geladen …") {
-            TextButton(onClick = { refresh++ }) { Text("Erneut laden") }
+            TextButton(onClick = { refresh++ }) { Text(ui("Erneut laden")) }
         }
-        if (message.isNotBlank()) Text(message,style=MaterialTheme.typography.bodySmall)
+        if (message.isNotBlank()) Text(ui(message),style=MaterialTheme.typography.bodySmall)
     }
 }
 

@@ -34,7 +34,7 @@ fun BackendQrButton(model: AppModel) {
                     } finally { file.delete() }
                 }
                 if (success) {
-                    if (text == null) model.notice("QR-Code nicht erkannt. Bitte den ganzen Code fotografieren.")
+                    if (text == null) model.notice(ui("QR-Code nicht erkannt. Bitte den ganzen Code fotografieren."))
                     else model.pairFromQr(text)
                 }
             }
@@ -48,10 +48,10 @@ fun BackendQrButton(model: AppModel) {
             scanner.launch(uri)
         } catch (_:Exception) {
             name = ""
-            model.notice("Die Kamera konnte nicht geöffnet werden.")
+            model.notice(ui("Die Kamera konnte nicht geöffnet werden."))
         }
-    },enabled = name.isEmpty()) { Text("QR-Code vom Laptop scannen") }
-    Text("Öffne in ADIS KI Desktop die Einstellungen und wähle „Android verbinden“. Scanne nur den Code von deinem eigenen Laptop.")
+    },enabled = name.isEmpty()) { Text(ui("QR-Code vom Laptop scannen")) }
+    Text(ui("Öffne in ADIS KI Desktop die Einstellungen und wähle „Android verbinden“. Scanne nur den Code von deinem eigenen Laptop."))
 }
 
 internal fun decodeBackendQr(file:File):String? {

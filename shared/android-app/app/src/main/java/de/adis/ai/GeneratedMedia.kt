@@ -44,17 +44,17 @@ fun generatedMediaMime(name:String):String? {
 /** Writes only app-owned media. No permission to read the user's library is requested. */
 object GeneratedMediaGallery {
     suspend fun save(context:Context,name:String,download:suspend(OutputStream)->Unit)=withContext(Dispatchers.IO){
-        require(Build.VERSION.SDK_INT>=29){"Bitte mit dem Dateidialog speichern"}
-        val mime=generatedMediaMime(name)?:error("Kein unterstütztes Bild oder Video")
+        if (Build.VERSION.SDK_INT < 29) error(ui("Bitte mit dem Dateidialog speichern"))
+        val mime=generatedMediaMime(name)?:error(ui("Kein unterstütztes Bild oder Video"))
         val image=mime.startsWith("image/");val resolver=context.contentResolver
         val collection=if(image)MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)else MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val values=ContentValues().apply{put(MediaStore.MediaColumns.DISPLAY_NAME,name);put(MediaStore.MediaColumns.MIME_TYPE,mime);put(MediaStore.MediaColumns.RELATIVE_PATH,(if(image)Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_MOVIES)+"/ADIS KI");put(MediaStore.MediaColumns.IS_PENDING,1)}
-        val uri=resolver.insert(collection,values)?:error("Galerie-Datei konnte nicht angelegt werden")
+        val uri=resolver.insert(collection,values)?:error(ui("Galerie-Datei konnte nicht angelegt werden"))
         var published=false
         try{
-            resolver.openOutputStream(uri,"w")?.use{download(it)}?:error("Galerie-Datei konnte nicht geöffnet werden")
+            resolver.openOutputStream(uri,"w")?.use{download(it)}?:error(ui("Galerie-Datei konnte nicht geöffnet werden"))
             val done=ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)}
-            check(resolver.update(uri,done,null,null)==1){"Galerie-Datei konnte nicht veröffentlicht werden"};published=true
+            check(resolver.update(uri,done,null,null)==1){ui("Galerie-Datei konnte nicht veröffentlicht werden")};published=true
         }finally{if(!published)withContext(NonCancellable+Dispatchers.IO){resolver.delete(uri,null,null)}}
     }
 }
@@ -64,20 +64,20 @@ object GeneratedMediaGallery {
     val context=LocalContext.current;val scope=rememberCoroutineScope()
     var bitmap by remember(name){mutableStateOf<Bitmap?>(null)};var cached by remember(name){mutableStateOf<File?>(null)}
     var busy by remember(name){mutableStateOf(image)};var error by remember(name){mutableStateOf<String?>(null)};var video by remember(name){mutableStateOf<VideoView?>(null)}
-    LaunchedEffect(name){if(image)try{bitmap=withContext(Dispatchers.IO){val bytes=model.filePreview(name);val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds);var sample=1;while(bounds.outWidth/sample>1600||bounds.outHeight/sample>1600)sample*=2;BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample})};if(bitmap==null)error="Bildvorschau konnte nicht gelesen werden"}catch(e:Exception){error=e.message}finally{busy=false}}
+    LaunchedEffect(name){if(image)try{bitmap=withContext(Dispatchers.IO){val bytes=model.filePreview(name);val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds);var sample=1;while(bounds.outWidth/sample>1600||bounds.outHeight/sample>1600)sample*=2;BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample})};if(bitmap==null)error=ui("Bildvorschau konnte nicht gelesen werden")}catch(e:Exception){error=e.message}finally{busy=false}}
     DisposableEffect(name){onDispose{video?.stopPlayback()}}
     Panel{
         Text(name,fontSize=13.sp)
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         bitmap?.let{Image(it.asImageBitmap(),name,Modifier.fillMaxWidth().heightIn(max=420.dp),contentScale=ContentScale.Fit)}
-        cached?.let{actual->AndroidView(modifier=Modifier.fillMaxWidth().height(260.dp),factory={ctx->VideoView(ctx).apply{video=this;val controller=MediaController(ctx);controller.setAnchorView(this);setMediaController(controller);setVideoURI(FileProvider.getUriForFile(ctx,ctx.packageName+".previews",actual));setOnErrorListener{_,_,_->error="Video konnte nicht abgespielt werden";true};setOnPreparedListener{start()}}})}
-        if(!image&&cached==null)OutlinedButton(enabled=!busy,onClick={scope.launch{busy=true;error=null;try{cached=model.cacheFile(name)}catch(e:Exception){error=e.message}finally{busy=false}}}){Text(if(busy)"Video wird geladen …" else "Video abspielen")}
+        cached?.let{actual->AndroidView(modifier=Modifier.fillMaxWidth().height(260.dp),factory={ctx->VideoView(ctx).apply{video=this;val controller=MediaController(ctx);controller.setAnchorView(this);setMediaController(controller);setVideoURI(FileProvider.getUriForFile(ctx,ctx.packageName+".previews",actual));setOnErrorListener{_,_,_->error=ui("Video konnte nicht abgespielt werden");true};setOnPreparedListener{start()}}})}
+        if(!image&&cached==null)OutlinedButton(enabled=!busy,onClick={scope.launch{busy=true;error=null;try{cached=model.cacheFile(name)}catch(e:Exception){error=e.message}finally{busy=false}}}){Text(if(busy)ui("Video wird geladen …") else ui("Video abspielen"))}
         error?.let{Text(it,color=MaterialTheme.colorScheme.error,fontSize=12.sp)}
         val origin=generation?:file.optJSONObject("generation")
-        origin?.takeIf{it.has("ownWeights")&&!it.optBoolean("ownWeights")}?.let{Text("Profil auf Basis von "+it.optString("baseModel","einem bestehenden Modell")+" · keine neu trainierten Gewichte",fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
+        origin?.takeIf{it.has("ownWeights")&&!it.optBoolean("ownWeights")}?.let{Text(ui("Profil auf Basis von ")+it.optString("baseModel",ui("einem bestehenden Modell"))+ui(" · keine neu trainierten Gewichte"),fontSize=11.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)}
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            if(Build.VERSION.SDK_INT>=29)Button(onClick={model.saveGeneratedMedia(name)}){Text("In Galerie speichern")}
-            OutlinedButton(onClick={onDownload("/files/$name",name)}){Text("Datei speichern")}
+            if(Build.VERSION.SDK_INT>=29)Button(onClick={model.saveGeneratedMedia(name)}){Text(ui("In Galerie speichern"))}
+            OutlinedButton(onClick={onDownload("/files/$name",name)}){Text(ui("Datei speichern"))}
         }
     }
 }

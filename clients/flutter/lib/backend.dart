@@ -1,3 +1,4 @@
+import 'ui_language.dart';
 import 'dart:convert';
 import 'dart:ui' show PlatformDispatcher;
 
@@ -12,10 +13,10 @@ class Backend {
     if (base.scheme != 'https' &&
         !(base.scheme == 'http' &&
             ['localhost', '127.0.0.1'].contains(base.host))) {
-      throw const FormatException('HTTPS erforderlich');
+      throw FormatException(ui('HTTPS erforderlich'));
     }
     if (base.userInfo.isNotEmpty || base.hasQuery || base.hasFragment) {
-      throw const FormatException('Ungültige Backend-Adresse');
+      throw FormatException(ui('Ungültige Backend-Adresse'));
     }
   }
   final Uri base;
@@ -68,12 +69,12 @@ class Backend {
   Future<List<int>> bytes(String path) async {
     final req = http.Request('GET', uri(path))..headers.addAll(headers);
     final response = await http.Response.fromStream(await client.send(req));
-    if (response.statusCode != 200) throw Exception('Download fehlgeschlagen');
+    if (response.statusCode != 200) throw Exception(ui('Download fehlgeschlagen'));
     return response.bodyBytes;
   }
 
   Future<void> upload(String name, int length, Stream<List<int>> data) async {
-    if (length > 920 * 1024 * 1024) throw Exception('Maximal 920 MiB je Datei');
+    if (length > 920 * 1024 * 1024) throw Exception(ui('Maximal 920 MiB je Datei'));
     final req =
         http.StreamedRequest(
             'POST',

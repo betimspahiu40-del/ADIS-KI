@@ -39,7 +39,7 @@ internal sealed class WebDownloadsForm : Form
         layout.Controls.Add(status);
         Controls.Add(layout);
         status.Text = $"Installationsziel · {destination}";
-        address.PlaceholderText = "Adresse eingeben";
+        address.PlaceholderText = Ui.T("Adresse eingeben");
         address.KeyDown += (_, e) =>
         {
             if (e.KeyCode != Keys.Enter) return;
@@ -111,12 +111,12 @@ internal sealed class WebDownloadsForm : Form
             if (!Uri.TryCreate(e.DownloadOperation.Uri, UriKind.Absolute, out var source) ||
                 source.Scheme is not ("http" or "https"))
             {
-                status.Text = "Für diese Downloadadresse ist die Sandbox-Installation nicht verfügbar.";
+                status.Text = Ui.T("Für diese Downloadadresse ist die Sandbox-Installation nicht verfügbar.");
                 return;
             }
             if (!approveDownload(file, source))
             {
-                status.Text = "Download abgebrochen.";
+                status.Text = Ui.T("Download abgebrochen.");
                 return;
             }
             var install = await bindInstaller();
@@ -154,7 +154,7 @@ internal sealed class WebDownloadsForm : Form
                     view.CoreWebView2.CloseDefaultDownloadDialog();
                 var downloaded = new FileInfo(path);
                 if (!downloaded.Exists || downloaded.Length == 0 || (downloaded.Attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("Die heruntergeladene Datei ist nicht verfügbar.");
+                    throw new IOException(Ui.T("Die heruntergeladene Datei ist nicht verfügbar."));
                 status.Text = $"Installiere {file} in {destination} …";
                 await install(path);
                 status.Text = $"{file} wurde in {destination} ausgeführt. Ergebnis im Admin-Fenster.";
@@ -169,7 +169,7 @@ internal sealed class WebDownloadsForm : Form
     {
         using var prompt = new Form
         {
-            Text = "Datei in isolierter Umgebung installieren",
+            Text = Ui.T("Datei in isolierter Umgebung installieren"),
             Width = 492, Height = 205,
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -182,8 +182,8 @@ internal sealed class WebDownloadsForm : Form
             Dock = DockStyle.Fill, Padding = new Padding(15)
         };
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(10) };
-        var confirm = new Button { AutoSize = true, Text = "EXE-Download und installieren", DialogResult = DialogResult.OK };
-        var cancel = new Button { AutoSize = true, Text = "Abbrechen", DialogResult = DialogResult.Cancel };
+        var confirm = new Button { AutoSize = true, Text = Ui.T("EXE-Download und installieren"), DialogResult = DialogResult.OK };
+        var cancel = new Button { AutoSize = true, Text = Ui.T("Abbrechen"), DialogResult = DialogResult.Cancel };
         buttons.Controls.Add(confirm);
         buttons.Controls.Add(cancel);
         prompt.CancelButton = cancel;

@@ -1,3 +1,4 @@
+import { ui } from "./uiLanguage";
 import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { Laptop, Link2, X } from "lucide-react";
@@ -44,26 +45,26 @@ export function PhoneConnectPanel({ invoke }: { invoke: (method: string, args?: 
 
   return <section className="card">
     <h3>Phone Connect</h3>
-    <p className="muted">Desktop-Chats, Fortschritt und Skripte auf deinem verbundenen Android-Gerät ansehen.</p>
+    <p className="muted">{ui("Desktop-Chats, Fortschritt und Skripte auf deinem verbundenen Android-Gerät ansehen.")}</p>
     <button className="outline" onClick={() => {
       if (open) { setOpen(false); setInvitation(undefined); setQr(""); }
       else { setOpen(true); void issue(); }
-    }}>{open ? <X size={16}/> : <Laptop size={16}/>} {open ? "Schließen" : "Handy koppeln"}</button>
+    }}>{open ? <X size={16}/> : <Laptop size={16}/>} {open ? ui("Schließen") : ui("Handy koppeln")}</button>
     {open && <div className="phone-connect-content">
-      <p>Öffne in ADIS KI Android das Laptop-Symbol. Scanne den QR-Code oder gib die drei Ziffern ein.</p>
+      <p>{ui("Öffne in ADIS KI Android das Laptop-Symbol. Scanne den QR-Code oder gib die drei Ziffern ein.")}</p>
       {invitation ? <div className="phone-connect-code">
-        <img src={qr} width={180} height={180} alt="Phone-Connect-Kopplungscode"/>
-        <div><strong>{invitation.code}</strong><p className="muted">Einmalig · zwei Minuten gültig</p></div>
+        <img src={qr} width={180} height={180} alt={ui("Phone-Connect-Kopplungscode")}/>
+        <div><strong>{invitation.code}</strong><p className="muted">{ui("Einmalig · zwei Minuten gültig")}</p></div>
       </div> : <button className="outline" disabled={busy} onClick={() => void issue()}>
-        <Link2 size={16}/> {busy ? "Code wird erstellt …" : "Neuen Code erstellen"}
+        <Link2 size={16}/> {busy ? ui("Code wird erstellt …") : ui("Neuen Code erstellen")}
       </button>}
       {links.map((link, index) => <div className="settings-row" key={link.id}>
-        <span>Android-Gerät {index+1} verbunden</span>
+        <span>{ui("Android-Gerät")} {index+1} {ui("verbunden")}</span>
         <button className="outline" onClick={() => {
           void invoke("phone.connect.unlink", { id: link.id })
             .then(() => setLinks(values => values.filter(value => value.id !== link.id)))
             .catch(e => setError(e.message));
-        }}>Trennen</button>
+        }}>{ui("Trennen")}</button>
       </div>)}
       {error && <p role="alert">{error}</p>}
     </div>}

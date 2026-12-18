@@ -59,7 +59,9 @@ final class AndroidApkQa {
                     .map(step->Boolean.TRUE.equals(step.get("relaunch"))?"relaunch":step.containsKey("inputText")?"input":"tap").toList();
             if(preview)args.add("-Preview");
             PreviewFrames frames=preview?new PreviewFrames(report,requestedSteps,events):null;
-            Sandbox.command(args,container?360:230,cancelled,frames,report.resolve("cancel.requested"));
+            // Include cold boot plus the device checks. A successful slow click must not
+            // consume the deadline for later actions or be reported as a boot error.
+            Sandbox.command(args,timeoutSeconds(container,requestedSteps),cancelled,frames,report.resolve("cancel.requested"));
             var result=readReport(report.resolve("report.json"));
             if(!"passed".equals(result.get("installation"))||!"passed".equals(result.get("launch")))
                 return unavailable("Testemulator lieferte keinen bestätigten Start.");
@@ -76,13 +78,23 @@ final class AndroidApkQa {
         catch(InterruptedException error){Thread.currentThread().interrupt();throw new CancellationException();}
         catch(Exception error){
             var failure=readReport(report.resolve("failure.json"));
-            if(failure.isEmpty())return unavailable("Android-Testemulator ist nicht startbereit.");
+            if(failure.isEmpty()){
+                if(Files.exists(report.resolve("cancel.requested")) || String.valueOf(error.getMessage()).contains("Zeitlimit"))
+                    return unavailable("Das Zeitlimit des Android-Gerätetests ist abgelaufen. Die APK wurde nicht vollständig geprüft.");
+                if(Files.exists(report.resolve("launch.xml")))
+                    return unavailable("Die APK wurde gestartet, aber der Gerätetest wurde unterbrochen.");
+                return unavailable("Android-Testemulator ist nicht startbereit.");
+            }
             failure.put("status",Set.of("report","emulator").contains(Json.str(failure,"stage",""))?"unavailable":"failed");
             if(!Set.of("user-interface","app-crash").contains(Json.str(failure,"stage","")))return new Outcome(failure,null);
             attachScreen(report,files,failure);
             Path screen=report.resolve("screen.png");
             return new Outcome(failure,Files.isRegularFile(screen,LinkOption.NOFOLLOW_LINKS)?screen:null);
         }finally{if(available)EMULATOR.release();}
+    }
+
+    static int timeoutSeconds(boolean container,int steps){
+        return (container?360:230) + Math.max(0,Math.min(steps,8))*(container?65:25);
     }
 
     private static Outcome unavailable(String error){

@@ -1,3 +1,4 @@
+import { ui } from "./uiLanguage";
 import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { QrCode, X } from "lucide-react";
@@ -28,12 +29,12 @@ export function BackendPairing({ invoke }: { invoke: (method: string) => Promise
   }
   return <section className="backend-pairing">
     {image ? <>
-      <p>In ADIS KI auf Android unter Einstellungen den QR-Code scannen. Nur deinem Handy zeigen. Der Code erlaubt Zugriff auf dein Backend.</p>
-      <img alt="Android-Kopplung" src={image} width="338" height="338" style={{ maxWidth: "100%", height: "auto", borderRadius: 12 }} />
-      <p className="muted">Gültig bis {new Date(expires).toLocaleTimeString()}</p>
-      <button className="outline" onClick={() => { setImage(""); setExpires(0); }}><X size={14} />Ausblenden</button>
+      <p>{ui("In ADIS KI auf Android unter Einstellungen den QR-Code scannen. Nur deinem Handy zeigen. Der Code erlaubt Zugriff auf dein Backend.")}</p>
+      <img alt={ui("Android-Kopplung")} src={image} width="338" height="338" style={{ maxWidth: "100%", height: "auto", borderRadius: 12 }} />
+      <p className="muted">{ui("Gültig bis")} {new Date(expires).toLocaleTimeString()}</p>
+      <button className="outline" onClick={() => { setImage(""); setExpires(0); }}><X size={14} />{ui("Ausblenden")}</button>
     </> : <button className="outline" disabled={busy} onClick={() => void issue()}>
-      <QrCode size={14} />Android verbinden
+      <QrCode size={14} />{ui("Android verbinden")}
     </button>}
     {error && <p role="alert">{error}</p>}
   </section>;

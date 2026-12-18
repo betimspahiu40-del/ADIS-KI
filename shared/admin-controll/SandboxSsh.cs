@@ -15,16 +15,16 @@ internal sealed partial class ControlWindow
     {
         string channel = RequireSandboxSession().Channel;
         if (Encoding.UTF8.GetByteCount(script) > 1024 * 1024)
-            throw new InvalidOperationException("Das Skript darf höchstens 1 MiB groß sein.");
+            throw new InvalidOperationException(Ui.T("Das Skript darf höchstens 1 MiB groß sein."));
 
         string wsb = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wsb.exe");
-        if (!File.Exists(wsb)) throw new InvalidOperationException("Die Windows-Sandbox-Befehlszeile fehlt.");
+        if (!File.Exists(wsb)) throw new InvalidOperationException(Ui.T("Die Windows-Sandbox-Befehlszeile fehlt."));
         var environments = await Run(wsb, TimeSpan.FromSeconds(15), "list", "--raw");
         if (environments.ExitCode != 0) throw new InvalidOperationException(environments.Output);
         using var list = JsonDocument.Parse(environments.Output);
         var sessions = list.RootElement.GetProperty("WindowsSandboxEnvironments");
         if (sessions.GetArrayLength() != 1 || !Guid.TryParse(sessions[0].GetProperty("Id").GetString(), out var id))
-            throw new InvalidOperationException("Die verbundene Sandbox-Sitzung ist nicht eindeutig.");
+            throw new InvalidOperationException(Ui.T("Die verbundene Sandbox-Sitzung ist nicht eindeutig."));
 
         string job = Guid.NewGuid().ToString("N");
         var staging = Directory.CreateDirectory(Path.Combine(channel, "ssh-" + job));
@@ -37,11 +37,11 @@ internal sealed partial class ControlWindow
             string probe = $"if ((Get-Content -LiteralPath 'C:\\Control\\ssh-{job}\\session' -Raw) -ceq '{job}') {{ exit 0 }} exit 2";
             string probeCommand = $"{GuestPowerShell} -NoProfile -NonInteractive -EncodedCommand {Convert.ToBase64String(Encoding.Unicode.GetBytes(probe))}";
             int probeCode = await RunSandboxCli(wsb, id, "ExistingLogin", probeCommand, TimeSpan.FromSeconds(20));
-            if (probeCode != 0) throw new InvalidOperationException("Die Sandbox hat den eigenen Arbeitsordner nicht bestätigt.");
+            if (probeCode != 0) throw new InvalidOperationException(Ui.T("Die Sandbox hat den eigenen Arbeitsordner nicht bestätigt."));
 
             var bootstrap = new DirectoryInfo(Path.Combine(Path.GetDirectoryName(channel)!, "bootstrap"));
             if (!bootstrap.Exists || (bootstrap.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException("Sandbox-Startordner fehlt.");
+                throw new InvalidOperationException(Ui.T("Sandbox-Startordner fehlt."));
             await Task.Run(() => PrepareSandboxSsh(bootstrap.FullName));
             await File.WriteAllTextAsync(input, shell == "cmd" ? "@echo off\r\nchcp 65001 >nul\r\n" + script : script,
                 new UTF8Encoding(shell == "powershell"));
@@ -49,7 +49,7 @@ internal sealed partial class ControlWindow
             int launch = await RunSandboxCli(wsb, id, "System", start, TimeSpan.FromMinutes(4));
             var info = new FileInfo(receipt);
             if (launch != 0 || !info.Exists || info.Length > 256_000 || (info.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException("Die Sandbox hat kein prüfbares SSH-Ergebnis geliefert.");
+                throw new InvalidOperationException(Ui.T("Die Sandbox hat kein prüfbares SSH-Ergebnis geliefert."));
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(receipt));
             return (result.RootElement.GetProperty("exitCode").GetInt32(), result.RootElement.GetProperty("output").GetString() ?? "");
         }
@@ -72,9 +72,9 @@ internal sealed partial class ControlWindow
     {
         var assembly = Assembly.GetExecutingAssembly();
         using var package = assembly.GetManifestResourceStream("Adis.AdminControll.SandboxOpenSSH.zip")
-            ?? throw new InvalidOperationException("Das geprüfte OpenSSH-Paket fehlt in diesem Build.");
+            ?? throw new InvalidOperationException(Ui.T("Das geprüfte OpenSSH-Paket fehlt in diesem Build."));
         if (Convert.ToHexString(SHA256.HashData(package)) != OpenSshZipHash)
-            throw new InvalidOperationException("Die OpenSSH-Prüfsumme stimmt nicht.");
+            throw new InvalidOperationException(Ui.T("Die OpenSSH-Prüfsumme stimmt nicht."));
         package.Position = 0;
         using var archive = new ZipArchive(package, ZipArchiveMode.Read);
         string target = Path.Combine(bootstrap, "openssh-10.4");
@@ -87,11 +87,11 @@ internal sealed partial class ControlWindow
                 using var shipped = item.Open();
                 using var extracted = File.OpenRead(path);
                 if (!SHA256.HashData(shipped).SequenceEqual(SHA256.HashData(extracted)))
-                    throw new InvalidOperationException("Die OpenSSH-Dateien der Sandbox wurden verändert.");
+                    throw new InvalidOperationException(Ui.T("Die OpenSSH-Dateien der Sandbox wurden verändert."));
             }
         }
         using var bootstrapScript = assembly.GetManifestResourceStream("Adis.AdminControll.SandboxSsh.ps1")
-            ?? throw new InvalidOperationException("Sandbox-SSH-Startdatei fehlt.");
+            ?? throw new InvalidOperationException(Ui.T("Sandbox-SSH-Startdatei fehlt."));
         using var script = new StreamReader(bootstrapScript);
         File.WriteAllText(Path.Combine(bootstrap, "SandboxSsh.ps1"), script.ReadToEnd(), new UTF8Encoding(true));
     }

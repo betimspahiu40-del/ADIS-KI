@@ -31,7 +31,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { chatPreferencePatch, chatPreferences } from "../shared/chatPreferences";
-import { Backend, discoverBackend, type BackendConfig } from "./backend";
+import { Backend, discoverBackend, samePinnedLocalServer, type BackendConfig } from "./backend";
 import { mobileEndpoints, pairingPayload } from "./backendPairing";
 import { GeneratedMediaCache } from "./generatedMedia";
 import { buildArtifact, generationCommand, mediaType } from "../shared/generatedMedia";
@@ -544,13 +544,14 @@ async function pollDesktop() {
     try {
       if (!desktopSession) await connectDesktop();
       if (!polling || !desktopSession) break;
+      const currentSession = desktopSession;
       const response = await requireBackend().request(
         "GET",
         `/desktop/session/${desktopSession}/poll`,
       );
       failures = 0;
       if (
-        polling && response.command &&
+        polling && currentSession === desktopSession && response.command &&
         !handlingCommand &&
         response.command.id !== handledCommand
       ) {
@@ -1084,20 +1085,32 @@ function checkUnpaired() {
   if (backend || backendLocked || connecting)
     throw new Error("Die Backend-Verbindung ist geschützt.");
 }
+function deviceLocale() {
+  const preferred = app.getPreferredSystemLanguages()[0] || app.getSystemLocale() || "en";
+  try { return Intl.getCanonicalLocales(preferred.replaceAll("_", "-"))[0] || "en"; }
+  catch { return "en"; }
+}
+async function rememberBackend(config: BackendConfig, project: string) {
+  const encrypted = safeStorage.encryptString(JSON.stringify({ url: config.url, token: config.token, pin: config.pin, project }));
+  const temp = path.join(dataRoot, "backend-" + randomUUID() + ".tmp");
+  await writeFile(temp, encrypted, { flag: "wx" });
+  await rename(temp, path.join(dataRoot, "backend.secret"));
+}
+async function startBackendTask(project: string) {
+  const hash = createHash("sha256").update(project.toLowerCase()).digest("hex").slice(0, 12).toUpperCase();
+  await promisify(execFile)("schtasks.exe", ["/Run", "/TN", "ADIS-KI-Backend-" + hash],
+    { windowsHide: true, timeout: 8000 });
+}
 async function bindBackend(config: BackendConfig, project = "") {
   checkUnpaired();
   connecting = true;
   try {
     if (!safeStorage.isEncryptionAvailable())
       throw new Error("Windows-Geheimnisspeicher ist nicht verfügbar");
-    const next = new Backend(config, app.getSystemLocale());
+    const next = new Backend(config, deviceLocale());
     const health = await next.request("GET", "/health");
     if (health?.name !== "ADIS KI") throw new Error("Kein ADIS KI Backend");
-    const target = path.join(dataRoot, "backend.secret");
-    const encrypted = safeStorage.encryptString(JSON.stringify({ ...config, project }));
-    const temp = path.join(dataRoot, "backend-" + randomUUID() + ".tmp");
-    await writeFile(temp, encrypted, { flag: "wx" });
-    await rename(temp, target);
+    await rememberBackend(config, project);
     backend = next;
     backendLocked = true;
     backendProject = project;
@@ -1111,10 +1124,40 @@ async function importBackend(project: string) {
   checkUnpaired();
   return bindBackend(await discoverBackend(project), project);
 }
+let lastWakeAttempt = 0;
 async function probeBackend() {
-  if (!backend && localProjectCandidate && !backendLocked)
-    return importBackend(localProjectCandidate);
-  return requireBackend().request("GET", "/health");
+  try {
+    if (!backend && localProjectCandidate && !backendLocked)
+      return await importBackend(localProjectCandidate);
+    return await requireBackend().request("GET", "/health");
+  } catch (failure) {
+    // Restore only the recorded local installation. Never replay a chat, a file upload
+    // or a command, and never replace the pinned certificate on a network failure.
+    const current = backend;
+    if (backendProject && current && !currentRequest && !handlingCommand) {
+      const replacement = await discoverBackend(backendProject).catch(() => undefined);
+      if (replacement && samePinnedLocalServer(current.config, replacement) &&
+          (current.config.url !== replacement.url || current.config.token !== replacement.token)) {
+        const candidate = new Backend(replacement, deviceLocale());
+        const health = await candidate.request("GET", "/health");
+        if (health?.name === "ADIS KI" && backend === current && !currentRequest && !handlingCommand) {
+          await rememberBackend(replacement, backendProject);
+          backend = candidate;
+          desktopSession = "";
+          prefs.backendUrl = replacement.url;
+          await persist();
+          return health;
+        }
+      }
+    }
+    const offline = (failure as NodeJS.ErrnoException)?.code === "ECONNREFUSED";
+    if (offline && backendProject && process.platform === "win32" && !process.env.ADIS_DESKTOP_DATA &&
+        !existsSync(path.join(backendProject, ".data", "backend.stop")) && Date.now() - lastWakeAttempt > 60_000) {
+      lastWakeAttempt = Date.now();
+      await startBackendTask(backendProject).catch(() => undefined);
+    }
+    throw failure;
+  }
 }
 const str = (v: unknown, max = 32000) => z.string().max(max).parse(v);
 
@@ -1428,16 +1471,7 @@ async function handle(method: string, a: any = {}, agentSignal?: AbortSignal) {
     case "backend.start": {
       if (!backendProject)
         throw new Error("Lokales Backend-Projekt zuerst importieren");
-      const hash = createHash("sha256")
-        .update(backendProject.toLowerCase())
-        .digest("hex")
-        .slice(0, 12)
-        .toUpperCase();
-      await promisify(execFile)(
-        "schtasks.exe",
-        ["/Run", "/TN", `ADIS-KI-Backend-${hash}`],
-        { windowsHide: true },
-      );
+      await startBackendTask(backendProject);
       return { requested: true };
     }
     case "backend.health":
@@ -1987,7 +2021,7 @@ app
           await readFile(path.join(dataRoot, "backend.secret")),
         ),
       );
-      backend = new Backend(c, app.getSystemLocale());
+      backend = new Backend(c, deviceLocale());
       backendLocked = true;
       prefs.backendUrl = c.url;
       backendProject = c.project || "";
@@ -2044,6 +2078,7 @@ app
       show: false,
       webPreferences: {
         preload: path.join(app.getAppPath(), "dist/preload/index.cjs"),
+        additionalArguments: ["--adis-locale=" + deviceLocale()],
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,

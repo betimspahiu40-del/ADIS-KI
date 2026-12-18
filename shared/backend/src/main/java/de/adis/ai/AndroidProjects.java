@@ -252,7 +252,9 @@ final class AndroidProjects {
         }finally{for(var p:plans)if(p.get("temp") instanceof Path temp)Files.deleteIfExists(temp);}
         return Json.obj("projectId",id,"written",results,"backupsPreserved",true,"next","Dateien wurden wirklich gespeichert. Noch kein Build. android_project_prepare_build verwenden.");
     }
-    synchronized Map<String,Object> patch(String id,String relative,String find,String replace,String expected)throws IOException{if(find.isEmpty())throw new IllegalArgumentException("find darf nicht leer sein");Path path=safe(source(id),relative,false);if(signing(relative)||Files.size(path)>1024*1024)throw new IllegalArgumentException("Für große Dateien abschnittsweise lesen und schreiben");String old=Files.readString(path);int index=old.indexOf(find);if(index<0||old.indexOf(find,index+find.length())>=0)throw new IllegalArgumentException("Textstelle fehlt oder ist nicht eindeutig; Datei erneut lesen");String edited=old.substring(0,index)+replace+old.substring(index+find.length());if(relative.endsWith(".java")&&javaPatchErrors(path,old).isEmpty()){var errors=javaPatchErrors(path,edited);if(!errors.isEmpty())throw new IOException("Java-Patch wurde nicht gespeichert; der vorhandene gültige Quelltext bleibt erhalten. Tatsächliche Syntaxfehler des vorgeschlagenen Patches: "+String.join("; ",errors));}return applyBatch(id,List.of(Json.obj("path",relative,"content",edited,"expectedSha256",expected)),true);}
+    synchronized Map<String,Object> patch(String id,String relative,String find,String replace,String expected)throws IOException{if(find.isEmpty())throw new IllegalArgumentException("find darf nicht leer sein");Path path=safe(source(id),relative,false);if(signing(relative)||Files.size(path)>1024*1024)throw new IllegalArgumentException("Für große Dateien abschnittsweise lesen und schreiben");String old=Files.readString(path);int index=old.indexOf(find);if(index<0)throw new IllegalArgumentException("Textstelle fehlt in "+relative+". Die Datei erneut lesen und nur den tatsächlichen Text ersetzen.");
+        if(old.indexOf(find,index+find.length())>=0)throw new IllegalArgumentException("Die Textstelle in "+relative+" kommt mehrfach vor. Mit android_project_write_batch die vollständige Datei mit allen nötigen Änderungen schreiben oder find um eindeutigen Nachbartext erweitern.");
+        String edited=old.substring(0,index)+replace+old.substring(index+find.length());if(relative.endsWith(".java")&&javaPatchErrors(path,old).isEmpty()){var errors=javaPatchErrors(path,edited);if(!errors.isEmpty())throw new IOException("Java-Patch wurde nicht gespeichert; der vorhandene gültige Quelltext bleibt erhalten. Tatsächliche Syntaxfehler des vorgeschlagenen Patches: "+String.join("; ",errors));}return applyBatch(id,List.of(Json.obj("path",relative,"content",edited,"expectedSha256",expected)),true);}
     private static List<String> javaPatchErrors(Path path,String text)throws IOException{
         var compiler=javax.tools.ToolProvider.getSystemJavaCompiler();if(compiler==null)throw new IOException("JDK-Prüfung nicht verfügbar");var diagnostics=new javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>();
         var source=new javax.tools.SimpleJavaFileObject(path.toUri(),javax.tools.JavaFileObject.Kind.SOURCE){public CharSequence getCharContent(boolean ignored){return text;}};
@@ -339,6 +341,11 @@ final class AndroidProjects {
     private Set<String> validateXml(Path base,boolean nativeProject)throws IOException{
         var availableResources=platformResources();var sdkClasses=nativeProject?platformClasses():Set.<String>of();var localClasses=new HashSet<String>();if(nativeProject)try(var walk=Files.walk(base)){for(Path f:walk.filter(p->p.toString().endsWith(".java")&&Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS)).toList()){String relative=base.relativize(f).toString().replace('\\','/');safe(base,relative,false);if(Files.size(f)>1024*1024)continue;var pkg=java.util.regex.Pattern.compile("(?m)^\\s*package\\s+([A-Za-z0-9_.]+)\\s*;").matcher(Files.readString(f));if(pkg.find())localClasses.add(pkg.group(1)+"."+f.getFileName().toString().replaceFirst("\\.java$",""));}}
         var layouts=new HashSet<String>();
+        var resources=new AndroidNativeResources();
+        if(nativeProject&&Files.isDirectory(base.resolve("res"),LinkOption.NOFOLLOW_LINKS))try(var entries=Files.walk(base.resolve("res"))){
+            entries.filter(file->Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS))
+                .forEach(file->resources.file(base.relativize(file).toString().replace('\\','/')));
+        }
 
         try{var factory=javax.xml.parsers.SAXParserFactory.newInstance();factory.setNamespaceAware(true);factory.setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING,true);factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);factory.setFeature("http://xml.org/sax/features/external-general-entities",false);factory.setFeature("http://xml.org/sax/features/external-parameter-entities",false);factory.setXIncludeAware(false);var parser=factory.newSAXParser().getXMLReader();parser.setProperty(javax.xml.XMLConstants.ACCESS_EXTERNAL_DTD,"");parser.setProperty(javax.xml.XMLConstants.ACCESS_EXTERNAL_SCHEMA,"");parser.setContentHandler(new org.xml.sax.helpers.DefaultHandler());parser.setErrorHandler(new org.xml.sax.helpers.DefaultHandler(){public void error(org.xml.sax.SAXParseException e)throws org.xml.sax.SAXException{throw e;}public void fatalError(org.xml.sax.SAXParseException e)throws org.xml.sax.SAXException{throw e;}});
             try(var walk=Files.walk(base)){
@@ -357,15 +364,24 @@ final class AndroidProjects {
                         public void startElement(String uri,String local,String qName,org.xml.sax.Attributes attributes)throws org.xml.sax.SAXException{
                             try{if(nativeProject)checkNativeXmlClass(relative,qName,sdkClasses,localClasses);}
                             catch(NativeXmlClassException e){throw new org.xml.sax.SAXException(e);}
+                            if(nativeProject)resources.element(relative,local,attributes,text.size(),valuesXml);
                             if(valuesXml&&text.size()==1&&"item".equals(local)&&"layout".equals(attributes.getValue("type"))){
                                 String name=attributes.getValue("name");
                                 if(name!=null&&!name.isBlank())layouts.add(name);
                             }
-                            for(int i=0;i<attributes.getLength();i++)check(attributes.getValue(i));
+                            for(int i=0;i<attributes.getLength();i++){
+                                String value=attributes.getValue(i);
+                                check(value);
+                                if(nativeProject&&!"http://schemas.android.com/tools".equals(attributes.getURI(i)))resources.reference(relative,value.strip());
+                            }
                             text.push(new StringBuilder());
                         }
                         public void characters(char[] chars,int from,int length){if(!text.isEmpty())text.peek().append(chars,from,length);}
-                        public void endElement(String uri,String local,String qName)throws org.xml.sax.SAXException{check(text.pop().toString());}
+                        public void endElement(String uri,String local,String qName)throws org.xml.sax.SAXException{
+                            String value=text.pop().toString().strip();
+                            check(value);
+                            if(valuesXml)resources.reference(relative,value);
+                        }
                     });
                     try(var input=Files.newInputStream(file)){parser.parse(new org.xml.sax.InputSource(input));}
                     catch(org.xml.sax.SAXException e){
@@ -376,6 +392,7 @@ final class AndroidProjects {
                 }
             }
         }catch(javax.xml.parsers.ParserConfigurationException|org.xml.sax.SAXException e){throw new IOException("Sichere XML-Prüfung nicht verfügbar",e);}
+        if(nativeProject)resources.check();
         return layouts;
     }
     private static void validateJavaSyntax(Path base,String nativePackage,Set<String> layouts)throws IOException{
@@ -391,6 +408,9 @@ final class AndroidProjects {
             }
         }
         AndroidUiChecks.rejectBlockingCallbacks(sources);
-        if(!nativePackage.isBlank())AndroidUiChecks.requireLayouts(sources,nativePackage,layouts);
+        if(!nativePackage.isBlank()){
+            AndroidUiChecks.requireLayouts(sources,nativePackage,layouts);
+            AndroidNativeResources.checkImports(sources);
+        }
     }
 }

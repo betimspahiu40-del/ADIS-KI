@@ -1,3 +1,4 @@
+import 'ui_language.dart';
 import 'package:web/web.dart' as web;
 import 'package:http/http.dart' as http;
 
@@ -12,7 +13,7 @@ class Workspace {
     String action,
     Map<String, dynamic> args,
   ) async => throw UnsupportedError(
-    'Lokale Desktop-Werkzeuge stehen im Browser nicht bereit.',
+    ui('Lokale Desktop-Werkzeuge stehen im Browser nicht bereit.'),
   );
   void stop() {}
 }

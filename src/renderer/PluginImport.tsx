@@ -1,3 +1,4 @@
+import { ui } from "./uiLanguage";
 import { useState } from "react";
 import { Download, FolderOpen } from "lucide-react";
 
@@ -36,27 +37,27 @@ export function PluginImport({ invoke, onAdded }: {
     finally { setBusy(false); }
   }
   return <section className="card plugin-import">
-    <h3>Plugins importieren</h3>
+    <h3>{ui("Plugins importieren")}</h3>
     <div className="plugin-import-actions">
-      <button className="outline" disabled={busy} onClick={() => void inspect("file")}><Download size={15}/> JSON oder ZIP</button>
-      <button className="outline" disabled={busy} onClick={() => void inspect("folder")}><FolderOpen size={15}/> Ordner</button>
+      <button className="outline" disabled={busy} onClick={() => void inspect("file")}><Download size={15}/> {ui("JSON oder ZIP")}</button>
+      <button className="outline" disabled={busy} onClick={() => void inspect("folder")}><FolderOpen size={15}/> {ui("Ordner")}</button>
     </div>
     {error && <p role="alert">{error}</p>}
     {preview && <div aria-live="polite">
-      <p>{preview.items.length} {preview.items.length === 1 ? "Plugin gefunden" : "Plugins gefunden"}</p>
+      <p>{preview.items.length} {preview.items.length === 1 ? ui("Plugin gefunden") : ui("Plugins gefunden")}</p>
       <ul className="plugin-preview-list">
         {preview.items.map(item => <li key={item.id}>
           <label>
             <input type="checkbox" disabled={item.installed || busy} checked={selected.includes(item.id)}
               onChange={event => setSelected(current => event.target.checked ? [...current,item.id] : current.filter(id => id !== item.id))}/>
-            <span>{item.name} <small>· {item.version} · MCP{item.installed ? " · vorhanden" : ""}</small><small>{item.manifest}</small></span>
+            <span>{item.name} <small>· {item.version} · MCP{item.installed ? ui(" · vorhanden") : ""}</small><small>{item.manifest}</small></span>
           </label>
         </li>)}
       </ul>
       {preview.issues.map(issue => <p className="muted small" key={issue}>{issue}</p>)}
       <div className="plugin-import-actions">
-        <button className="primary" disabled={busy || !selected.length} onClick={() => void add()}>Hinzufügen{selected.length > 1 ? " (" + selected.length + ")" : ""}</button>
-        <button className="outline" disabled={busy} onClick={() => setPreview(null)}>Abbrechen</button>
+        <button className="primary" disabled={busy || !selected.length} onClick={() => void add()}>{ui("Hinzufügen")}{selected.length > 1 ? " (" + selected.length + ")" : ""}</button>
+        <button className="outline" disabled={busy} onClick={() => setPreview(null)}>{ui("Abbrechen")}</button>
       </div>
     </div>}
   </section>;

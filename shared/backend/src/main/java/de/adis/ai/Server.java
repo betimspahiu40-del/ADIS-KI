@@ -96,6 +96,10 @@ public final class Server implements AutoCloseable {
     private void requireMaster(HttpExchange x){if(!MessageDigest.isEqual(token,x.getRequestHeaders().getFirst("Authorization").substring(7).getBytes(StandardCharsets.UTF_8)))throw new SecurityException("Hauptzugriff für Geräteverwaltung erforderlich");}
     private void route(HttpExchange x)throws Exception {
         String method=x.getRequestMethod(),path=x.getRequestURI().getPath();String[] parts=path.split("/");
+        if(path.equals("/api/v1/pairing/renew")&&method.equals("POST")){
+            if(!(x instanceof HttpsExchange))throw new SecurityException("HTTPS erforderlich");
+            send(x,200,pairing.renew(x.getRequestHeaders().getFirst("Authorization").substring(7)));return;
+        }
         if(path.equals("/api/v1/pairing/devices")&&method.equals("GET")){requireMaster(x);send(x,200,pairing.devices());return;}
         if(parts.length==6&&parts[3].equals("pairing")&&parts[4].equals("devices")&&method.equals("DELETE")){requireMaster(x);pairing.revoke(parts[5]);send(x,200,Json.obj("deleted",true));return;}
         if(path.equals("/api/v1/desktop/capabilities")&&method.equals("GET")){send(x,200,Json.obj("protocol",1,"sessionBound",true,"localExecution","client-only","tools",new ArrayList<>(new TreeSet<>(DesktopBridge.TOOLS))));return;}
@@ -146,7 +150,8 @@ public final class Server implements AutoCloseable {
         }
         if(method.equals("GET")&&path.equals("/api/v1/health")){
             boolean ready;try{ollama.request("GET","/api/version",null);ready=true;}catch(Exception e){ready=false;}
-            send(x,200,Json.obj("name","ADIS KI","version","0.1.18","responseRecovery",true,"localWebUrl",browserHttp==null?"":"http://localhost:"+browserHttp.getAddress().getPort(),"contextCapacity",Json.integer(settings(),"num_ctx",4096),"preferredModel",Json.str(settings(),"model",""),"storage","ready","ollama",ready,"tls",http instanceof HttpsServer,"activeStreams",streams.size(),"sandbox",sandbox.isEnabled()?"enabled":"disabled","sandboxMemoryMiB",Sandbox.MEMORY_MIB,"windowsSandboxMemoryMiB",WindowsSandboxRunner.MEMORY_MIB,"workspaceLimitBytes",FileService.WORKSPACE_LIMIT));return;
+            boolean pairedDevice=x instanceof HttpsExchange&&!MessageDigest.isEqual(token,x.getRequestHeaders().getFirst("Authorization").substring(7).getBytes(StandardCharsets.UTF_8));
+            send(x,200,Json.obj("name","ADIS KI","version","0.1.19","pairedDevice",pairedDevice,"responseRecovery",true,"localWebUrl",browserHttp==null?"":"http://localhost:"+browserHttp.getAddress().getPort(),"contextCapacity",Json.integer(settings(),"num_ctx",4096),"preferredModel",Json.str(settings(),"model",""),"storage","ready","ollama",ready,"tls",http instanceof HttpsServer,"activeStreams",streams.size(),"sandbox",sandbox.isEnabled()?"enabled":"disabled","sandboxMemoryMiB",Sandbox.MEMORY_MIB,"windowsSandboxMemoryMiB",WindowsSandboxRunner.MEMORY_MIB,"workspaceLimitBytes",FileService.WORKSPACE_LIMIT));return;
         }
         if(path.equals("/api/v1/device/session")&&method.equals("POST")){send(x,201,devices.open(required(body(x,4096),"sessionId",36),deviceOwner(x)));return;}
         if(path.equals("/api/v1/device/session")&&method.equals("GET")){send(x,200,devices.ownSessions(deviceOwner(x)));return;}
@@ -265,10 +270,17 @@ public final class Server implements AutoCloseable {
         ndjson(x,action,false);
     }
     private static void ndjson(HttpExchange x,StreamAction action,boolean finishAfterDisconnect)throws Exception {
-        x.getResponseHeaders().set("Content-Type","application/x-ndjson; charset=utf-8");var writable=new AtomicBoolean(true);
-        try{x.sendResponseHeaders(200,0);}catch(IOException error){if(!finishAfterDisconnect)throw error;writable.set(false);}
-        try {action.run(item->{if(!writable.get())return;try{x.getResponseBody().write((Json.write(item)+"\n").getBytes(StandardCharsets.UTF_8));x.getResponseBody().flush();}catch(IOException e){if(!finishAfterDisconnect)throw new UncheckedIOException(e);writable.set(false);}});}
-        catch(Exception e){if(writable.get())try{x.getResponseBody().write((Json.write(Json.obj("error",safeError(e)))+"\n").getBytes(StandardCharsets.UTF_8));}catch(IOException ignored){}}
+        x.getResponseHeaders().set("Content-Type","application/x-ndjson; charset=utf-8");
+        try{x.sendResponseHeaders(200,0);}
+        catch(IOException error){
+            if(!finishAfterDisconnect)throw error;
+            action.run(item->{});
+            return;
+        }
+        try(var writer=new ProgressStream(x.getResponseBody(),finishAfterDisconnect)){
+            try{action.run(writer::send);}
+            catch(Exception e){writer.error(safeError(e));}
+        }
     }
     private Map<String,Object> responseState(String id,String requestId,ActiveStream own){
         return store.read(root->{

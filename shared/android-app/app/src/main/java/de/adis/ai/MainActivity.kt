@@ -92,14 +92,14 @@ class MainActivity : ComponentActivity() {
         var showInfo by rememberSaveable{mutableStateOf(false)}
         var voiceOpen by rememberSaveable{mutableStateOf(false)}
         DisposableEffect(neuralSpeech){onDispose{neuralSpeech.stop()}}
-        LaunchedEffect(s.notice){s.notice?.let{snack.showSnackbar(it);model.notice(null)}}
+        LaunchedEffect(s.notice){s.notice?.let{snack.showSnackbar(ui(it));model.notice(null)}}
         val download:(String,String)->Unit={path,name->downloadPath=path;export.launch(name)}
         val pick:(Boolean)->Unit={attach->uploadAttach=attach;upload.launch(arrayOf("*/*"))}
         if(showInfo)AlertDialog(
             onDismissRequest={showInfo=false},
             title={Text("ADIS KI "+BuildConfig.VERSION_NAME)},
-            text={Text(listOf(s.status,s.model).filter{it.isNotBlank()}.joinToString("\n"))},
-            confirmButton={TextButton(onClick={showInfo=false}){Text("Schließen")}}
+            text={Text(listOf(ui(s.status),s.model).filter{it.isNotBlank()}.joinToString("\n"))},
+            confirmButton={TextButton(onClick={showInfo=false}){Text(ui("Schließen"))}}
         )
         ModalNavigationDrawer(drawerState=drawer,drawerContent={
             ModalDrawerSheet(
@@ -125,7 +125,7 @@ class MainActivity : ComponentActivity() {
                 LazyColumn(Modifier.weight(1f).padding(horizontal=16.dp),state=historyList,contentPadding=PaddingValues(vertical=14.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                     if(!searchOpen)item{
                         Row(Modifier.fillMaxWidth().padding(start=12.dp),verticalAlignment=Alignment.CenterVertically){
-                            Text("Verlauf",Modifier.weight(1f).clickable(onClick=titleTap),color=colors.onSurfaceVariant,fontWeight=FontWeight.Medium,fontSize=15.sp)
+                            Text(ui("Verlauf"),Modifier.weight(1f).clickable(onClick=titleTap),color=colors.onSurfaceVariant,fontWeight=FontWeight.Medium,fontSize=15.sp)
                             IconButton(onClick={navigate("Phone Connect")}){LineIcon("laptop",label="Phone Connect")}
                         }
                         listOf("Startseite" to Icons.Outlined.Home,"Werkzeuge" to Icons.Outlined.Build,"Mehr" to Icons.Outlined.Menu).forEach{(label,icon)->
@@ -133,14 +133,14 @@ class MainActivity : ComponentActivity() {
                                 when(label){"Startseite"->navigate("Chat");"Werkzeuge"->navigate("Tools");else->moreOpen=!moreOpen}
                             }.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(16.dp)){
                                 if(label=="Mehr")LineIcon("grid",Modifier.size(25.dp),colors.onSurface) else Icon(icon,null,Modifier.size(25.dp))
-                                Text(label,fontSize=22.sp,fontWeight=FontWeight.Medium)
+                                Text(ui(label),fontSize=22.sp,fontWeight=FontWeight.Medium)
                             }
                         }
                     }
                     if(moreOpen&&!searchOpen)items(listOf("Speicher","Modelle","Studio","Memory","Outlook","Sandbox","Zeitpläne")){page->
-                        NavigationDrawerItem(label={Text(page)},selected=s.page==page,onClick={navigate(page)})
+                        NavigationDrawerItem(label={Text(ui(page))},selected=s.page==page,onClick={navigate(page)})
                     }
-                    if(history.isEmpty())item{Text(if(query.isBlank())"Keine Chats vorhanden" else "Keine passenden Chats",Modifier.padding(14.dp),color=colors.onSurfaceVariant,fontSize=13.sp)}
+                    if(history.isEmpty())item{Text(if(query.isBlank())ui("Keine Chats vorhanden") else ui("Keine passenden Chats"),Modifier.padding(14.dp),color=colors.onSurfaceVariant,fontSize=13.sp)}
                     history.forEach{(section,chats)->
                     item(key="section-$section"){Text(section,Modifier.padding(start=13.dp,top=12.dp,bottom=6.dp),fontSize=15.sp,fontWeight=FontWeight.SemiBold,color=colors.onSurfaceVariant)}
                     items(chats,key={it.id}){chat->
@@ -149,31 +149,31 @@ class MainActivity : ComponentActivity() {
                             Row(Modifier.fillMaxWidth().clickable{focus.clearFocus();model.openChat(chat.id);scope.launch{drawer.close()}}.padding(start=12.dp),verticalAlignment=Alignment.CenterVertically){
                                 Text(chat.title,Modifier.weight(1f),maxLines=2,fontSize=16.sp,fontWeight=FontWeight.Medium)
                                 if(s.chatId==chat.id)Box(Modifier.size(8.dp).background(Color(0xFF448BFF),RoundedCornerShape(50)))
-                                Box{IconButton(onClick={menu=true}){Icon(Icons.Outlined.MoreVert,"Chat-Aktionen",Modifier.size(18.dp))};DropdownMenu(menu,{menu=false}){
-                                    DropdownMenuItem(text={Text("Umbenennen")},onClick={rename=true;menu=false})
-                                    DropdownMenuItem(text={Text(if(chat.pinned)"Lösen" else "Anheften")},onClick={model.pin(chat);menu=false})
-                                    DropdownMenuItem(text={Text("Exportieren")},onClick={download("/chats/${chat.id}/export","ADIS-Chat.json");menu=false})
-                                    DropdownMenuItem(text={Text("Löschen")},onClick={delete=true;menu=false})
+                                Box{IconButton(onClick={menu=true}){Icon(Icons.Outlined.MoreVert,ui("Chat-Aktionen"),Modifier.size(18.dp))};DropdownMenu(menu,{menu=false}){
+                                    DropdownMenuItem(text={Text(ui("Umbenennen"))},onClick={rename=true;menu=false})
+                                    DropdownMenuItem(text={Text(if(chat.pinned)ui("Lösen") else ui("Anheften"))},onClick={model.pin(chat);menu=false})
+                                    DropdownMenuItem(text={Text(ui("Exportieren"))},onClick={download("/chats/${chat.id}/export","ADIS-Chat.json");menu=false})
+                                    DropdownMenuItem(text={Text(ui("Löschen"))},onClick={delete=true;menu=false})
                                 }}
                             }
                         }
-                        if(rename)AlertDialog(onDismissRequest={rename=false},title={Text("Chat umbenennen")},text={OutlinedTextField(title,{title=it},singleLine=true)},confirmButton={TextButton(onClick={model.rename(chat,title);rename=false}){Text("Speichern")}},dismissButton={TextButton(onClick={rename=false}){Text("Abbrechen")}})
-                        if(delete)ConfirmDialog("Chat löschen?",chat.title,{model.delete(chat);delete=false},{delete=false})
+                        if(rename)AlertDialog(onDismissRequest={rename=false},title={Text(ui("Chat umbenennen"))},text={OutlinedTextField(title,{title=it},singleLine=true)},confirmButton={TextButton(onClick={model.rename(chat,title);rename=false}){Text(ui("Speichern"))}},dismissButton={TextButton(onClick={rename=false}){Text(ui("Abbrechen"))}})
+                        if(delete)ConfirmDialog(ui("Chat löschen?"),chat.title,{model.delete(chat);delete=false},{delete=false})
                     }}
                 }
                 AnimatedVisibility(searchOpen){
                     OutlinedTextField(query,{query=it},Modifier.padding(horizontal=14.dp).fillMaxWidth().focusRequester(searchFocus),
-                        label={Text("Chats durchsuchen")},singleLine=true,leadingIcon={Icon(Icons.Outlined.Search,null)},trailingIcon={
-                            if(query.isNotEmpty())IconButton(onClick={query=""}){Icon(Icons.Outlined.Close,"Chatsuche leeren")}
+                        label={Text(ui("Chats durchsuchen"))},singleLine=true,leadingIcon={Icon(Icons.Outlined.Search,null)},trailingIcon={
+                            if(query.isNotEmpty())IconButton(onClick={query=""}){Icon(Icons.Outlined.Close,ui("Chatsuche leeren"))}
                         },shape=RoundedCornerShape(16.dp))
                     LaunchedEffect(Unit){searchFocus.requestFocus()}
                 }
                 Row(Modifier.fillMaxWidth().padding(14.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically){
                     Button(onClick={focus.clearFocus();model.newChat();scope.launch{drawer.close()}},Modifier.heightIn(min=52.dp),
                         colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF347DF5),contentColor=Color.White)){
-                        Icon(Icons.Outlined.Create,"Neuer Chat")
+                        Icon(Icons.Outlined.Create,ui("Neuer Chat"))
                         Spacer(Modifier.width(10.dp))
-                        Text("Neu",fontSize=16.sp)
+                        Text(ui("Neu"),fontSize=16.sp)
                     }
                     Spacer(Modifier.weight(1f))
                     Surface(color=colors.surfaceVariant,shape=RoundedCornerShape(50),border=BorderStroke(1.dp,colors.outline.copy(alpha=.45f))){
@@ -182,9 +182,9 @@ class MainActivity : ComponentActivity() {
                                 if(searchOpen){focus.clearFocus();query=""}
                                 searchOpen=!searchOpen
                             }){
-                                Icon(if(searchOpen)Icons.Outlined.Close else Icons.Outlined.Search,if(searchOpen)"Chatsuche schließen" else "Chatsuche öffnen")
+                                Icon(if(searchOpen)Icons.Outlined.Close else Icons.Outlined.Search,if(searchOpen)ui("Chatsuche schließen") else ui("Chatsuche öffnen"))
                             }
-                            IconButton(onClick={navigate("Einstellungen")}){Icon(Icons.Outlined.Settings,"Einstellungen öffnen")}
+                            IconButton(onClick={navigate("Einstellungen")}){Icon(Icons.Outlined.Settings,ui("Einstellungen öffnen"))}
                         }
                     }
                 }
@@ -198,36 +198,38 @@ class MainActivity : ComponentActivity() {
                     disabledContainerColor=colors.surfaceVariant,disabledContentColor=colors.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=14.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
                     FilledIconButton(onClick={if(parentPage!=null)model.page(parentPage)else scope.launch{drawer.open()}},colors=circle,modifier=Modifier.size(48.dp)){
-                        if(parentPage!=null)LineIcon("back",color=colors.onSurface,label="Zurück")else LineIcon("menu",color=colors.onSurface,label="Menü")
+                        if(parentPage!=null)LineIcon("back",color=colors.onSurface,label=ui("Zurück"))else LineIcon("menu",color=colors.onSurface,label=ui("Menü"))
                     }
                     if(chat)IconButton(onClick={model.page("Phone Connect")}){LineIcon("laptop",label="Phone Connect")}
                     Column(Modifier.weight(1f).padding(horizontal=4.dp).clickable(enabled=chat,onClick=titleTap),horizontalAlignment=Alignment.CenterHorizontally){
-                        Text(when(s.page){"Chat"->"ADIS KI";"Memory"->"Erinnerungen";"Speicher-Dateien"->"Dateien";"Speicher-Bilder"->"Bilder";"Training"->"Daten & Freigabe";else->s.page},
+                        Text(ui(when(s.page){"Chat"->"ADIS KI";"Memory"->"Erinnerungen";"Speicher-Dateien"->"Dateien";"Speicher-Bilder"->"Bilder";"Training"->"Daten & Freigabe";else->s.page}),
                             fontSize=if(chat)15.sp else 18.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-.4).sp,maxLines=2)
-                        if(chat)Text(s.status,fontSize=10.sp,color=if(s.connected)colors.onSurfaceVariant else colors.primary,maxLines=1)
+                        if(chat)Text(ui(s.status), fontSize=10.sp, maxLines=1,
+                            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            color=when { s.loading -> colors.onSurfaceVariant; s.connected -> colors.primary; else -> colors.error })
                     }
-                    if(chat)IconButton(onClick={model.newChat()}){Icon(Icons.Outlined.Add,"Neuer Chat")}
+                    if(chat)IconButton(onClick={model.newChat()}){Icon(Icons.Outlined.Add,ui("Neuer Chat"))}
                     when{
-                        setup->FilledIconButton(onClick={showInfo=true},colors=circle,modifier=Modifier.size(48.dp)){Icon(Icons.Outlined.Info,"App-Informationen")}
+                        setup->FilledIconButton(onClick={showInfo=true},colors=circle,modifier=Modifier.size(48.dp)){Icon(Icons.Outlined.Info,ui("App-Informationen"))}
                         chat->FilledIconButton(onClick={readJob?.cancel();neuralSpeech.stop();voiceOpen=true},enabled=s.connected&&!s.loading&&!s.streaming&&!s.sandboxBusy,colors=circle,modifier=Modifier.size(48.dp)){
-                            LineIcon("wave",color=LocalContentColor.current,label="Sprachmodus öffnen")
+                            LineIcon("wave",color=LocalContentColor.current,label=ui("Sprachmodus öffnen"))
                         }
-                        else->IconButton(onClick={model.newChat()}){Icon(Icons.Outlined.Add,"Neuer Chat")}
+                        else->IconButton(onClick={model.newChat()}){Icon(Icons.Outlined.Add,ui("Neuer Chat"))}
                     }
                 }
             },bottomBar={
                 if(s.page!="Einstellungen")NavigationBar(containerColor=colors.background,tonalElevation=0.dp,modifier=Modifier.navigationBarsPadding().height(58.dp),windowInsets=WindowInsets(0)){
                     listOf(Triple("Chat",Icons.Outlined.Home,"Chat"),Triple("Work",Icons.Outlined.Build,"Work"),Triple("Dateien",Icons.AutoMirrored.Outlined.List,"Dateien"),Triple("Einstellungen",Icons.Outlined.Settings,"Setup")).forEach{(page,icon,label)->
-                        NavigationBarItem(selected=s.page==page||(page=="Einstellungen"&&s.page in listOf("Speicher","Speicher-Dateien","Speicher-Bilder","Memory","Training","Handy-Steuerung","Verbindung"))||(page=="Dateien"&&s.page=="Studio"),onClick={model.page(page)},icon={Icon(icon,label,Modifier.size(24.dp))},colors=NavigationBarItemDefaults.colors(indicatorColor=colors.surfaceContainer,selectedIconColor=colors.onSurface,unselectedIconColor=colors.onSurfaceVariant))
+                        NavigationBarItem(selected=s.page==page||(page=="Einstellungen"&&s.page in listOf("Speicher","Speicher-Dateien","Speicher-Bilder","Memory","Training","Handy-Steuerung","Verbindung"))||(page=="Dateien"&&s.page=="Studio"),onClick={model.page(page)},icon={Icon(icon,ui(label),Modifier.size(24.dp))},colors=NavigationBarItemDefaults.colors(indicatorColor=colors.surfaceContainer,selectedIconColor=colors.onSurface,unselectedIconColor=colors.onSurfaceVariant))
                     }
                 }
             }){padding->
                 Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     AnimatedContent(targetState=s.page,transitionSpec={ (fadeIn(tween(180))+slideInHorizontally(tween(220)){it/35}) togetherWith fadeOut(tween(100)) },label="Seitenwechsel"){page->
                         when(page){
-                            "Chat"->ChatScreen(model,onAttach={pick(true)},onSpeech={try{speech.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE,java.util.Locale.getDefault().toLanguageTag()).putExtra(RecognizerIntent.EXTRA_PROMPT,"ADIS KI · System-Spracherkennung"))}catch(_:ActivityNotFoundException){model.notice("Kein Spracherkennungsdienst installiert")}},onRead={text->if(readJob?.isActive==true){readJob?.cancel();neuralSpeech.stop()}else readJob=scope.launch{try{neuralSpeech.say(model.connection,text)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){model.notice(e.message?:"Piper-Stimme nicht verfügbar")}}},onDownload=download)
+                            "Chat"->ChatScreen(model,onAttach={pick(true)},onSpeech={try{speech.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE,java.util.Locale.getDefault().toLanguageTag()).putExtra(RecognizerIntent.EXTRA_PROMPT,ui("ADIS KI · System-Spracherkennung")))}catch(_:ActivityNotFoundException){model.notice(ui("Kein Spracherkennungsdienst installiert"))}},onRead={text->if(readJob?.isActive==true){readJob?.cancel();neuralSpeech.stop()}else readJob=scope.launch{try{neuralSpeech.say(model.connection,text)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){model.notice(e.message?:ui("Piper-Stimme nicht verfügbar"))}}},onDownload=download)
                             "Work"->WorkScreen(model)
-                            "Dateien","Studio"->FilesScreen(model,page=="Studio",download,{pick(false)})
+                            ui("Dateien"),"Studio"->FilesScreen(model,page=="Studio",download,{pick(false)})
                             "Modelle"->ModelsScreen(model)
                             "Memory"->MemoryScreen(model)
                             "Speicher"->StorageScreen(model,null,download)
@@ -256,16 +258,16 @@ private fun historySections(chats:List<Chat>):Map<String,List<Chat>> {
     return chats.sortedWith(compareByDescending<Chat>{it.pinned}.thenByDescending{it.updated}).groupBy{chat->
         val date=runCatching{Instant.parse(chat.updated).atZone(zone).toLocalDate()}.getOrNull()
         when{
-            chat.pinned->"Angeheftet"
-            date==today->"Heute"
-            date==today.minusDays(1)->"Gestern"
-            else->"Ältere Chats"
+            chat.pinned->ui("Angeheftet")
+            date==today->ui("Heute")
+            date==today.minusDays(1)->ui("Gestern")
+            else->ui("Ältere Chats")
         }
     }
 }
 private const val RESULT_OK_CODE=-1
 
-@Composable fun ConfirmDialog(title:String,text:String,yes:()->Unit,no:()->Unit){AlertDialog(onDismissRequest=no,title={Text(title)},text={Text(text)},confirmButton={TextButton(onClick=yes){Text("Bestätigen")}},dismissButton={TextButton(onClick=no){Text("Abbrechen")}})}
+@Composable fun ConfirmDialog(title:String,text:String,yes:()->Unit,no:()->Unit){AlertDialog(onDismissRequest=no,title={Text(title)},text={Text(text)},confirmButton={TextButton(onClick=yes){Text(ui("Bestätigen"))}},dismissButton={TextButton(onClick=no){Text(ui("Abbrechen"))}})}
 
 @Composable fun PageColumn(content:@Composable ColumnScope.()->Unit){
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=16.dp).widthIn(max=840.dp),verticalArrangement=Arrangement.spacedBy(16.dp),content=content)

@@ -15,7 +15,7 @@ internal sealed class AndroidEmulatorPreviewForm : Form
         Dock = DockStyle.Fill,
         SizeMode = PictureBoxSizeMode.Zoom,
         BackColor = Color.FromArgb(12, 20, 32),
-        AccessibleName = "Android-Livebild"
+        AccessibleName = Ui.T("Android-Livebild")
     };
     private readonly Label status = new()
     {
@@ -23,12 +23,12 @@ internal sealed class AndroidEmulatorPreviewForm : Form
         Height = 34,
         Padding = new Padding(12, 8, 12, 0),
         AutoEllipsis = true,
-        Text = "Verbinde mit dem Android-Testemulator …"
+        Text = Ui.T("Verbinde mit dem Android-Testemulator …")
     };
 
     public AndroidEmulatorPreviewForm()
     {
-        Text = "Admin Controll · Android-Emulator live";
+        Text = Ui.T("Admin Controll · Android-Emulator live");
         ClientSize = new Size(480, 740);
         MinimumSize = new Size(340, 420);
         StartPosition = FormStartPosition.CenterParent;
@@ -65,7 +65,7 @@ internal sealed class AndroidEmulatorPreviewForm : Form
                     await frames.ReadExactlyAsync(length, frameDeadline.Token);
                     int count = BinaryPrimitives.ReadInt32LittleEndian(length);
                     if (count < 24 || count > MaxFrameBytes)
-                        throw new InvalidDataException("Ungültige Bildgröße vom Android-Testemulator.");
+                        throw new InvalidDataException(Ui.T("Ungültige Bildgröße vom Android-Testemulator."));
                     byte[] png = new byte[count];
                     await frames.ReadExactlyAsync(png, frameDeadline.Token);
                     if (token.IsCancellationRequested) return;
@@ -75,7 +75,7 @@ internal sealed class AndroidEmulatorPreviewForm : Form
             catch (EndOfStreamException)
             {
                 var detail = (await errors.WaitAsync(TimeSpan.FromSeconds(2), token)).Trim().Replace("\0", "");
-                status.Text = detail.Length is > 0 and <= 240 ? detail : "Die Live-Verbindung wurde beendet.";
+                status.Text = detail.Length is > 0 and <= 240 ? detail : Ui.T("Die Live-Verbindung wurde beendet.");
             }
             finally
             {
@@ -92,8 +92,8 @@ internal sealed class AndroidEmulatorPreviewForm : Form
             if (token.IsCancellationRequested) return;
             status.Text = error switch
             {
-                OperationCanceledException => "Zeitüberschreitung beim Android-Livebild.",
-                System.ComponentModel.Win32Exception => "Die lokale WSL-Verbindung konnte nicht gestartet werden.",
+                OperationCanceledException => Ui.T("Zeitüberschreitung beim Android-Livebild."),
+                System.ComponentModel.Win32Exception => Ui.T("Die lokale WSL-Verbindung konnte nicht gestartet werden."),
                 _ => error.Message
             };
         }
@@ -106,7 +106,7 @@ internal sealed class AndroidEmulatorPreviewForm : Form
         uint height = BinaryPrimitives.ReadUInt32BigEndian(header[20..24]);
         if (!header[..8].SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ||
             !header[12..16].SequenceEqual("IHDR"u8) || width is 0 or > 4096 || height is 0 or > 4096)
-            throw new InvalidDataException("Ungültiges Bild vom Android-Testemulator.");
+            throw new InvalidDataException(Ui.T("Ungültiges Bild vom Android-Testemulator."));
         using var buffer = new MemoryStream(png, writable: false);
         using var image = Image.FromStream(buffer, false, true);
         var old = screen.Image;
@@ -118,7 +118,7 @@ internal sealed class AndroidEmulatorPreviewForm : Form
     private static Process StartCapture()
     {
         using var script = Assembly.GetExecutingAssembly().GetManifestResourceStream("Adis.AdminControll.AndroidEmulatorPreview.py")
-            ?? throw new InvalidOperationException("Die Android-Livebild-Komponente fehlt.");
+            ?? throw new InvalidOperationException(Ui.T("Die Android-Livebild-Komponente fehlt."));
         using var reader = new StreamReader(script, Encoding.UTF8);
         // Using a single base64 argument preserves newlines and quotes across Windows and WSL.
         string payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(reader.ReadToEnd()));
@@ -135,6 +135,6 @@ internal sealed class AndroidEmulatorPreviewForm : Form
             "--distribution", "Ubuntu", "--user", "root", "--exec", "/usr/bin/python3", "-I", "-u", "-c",
             "import base64,sys;exec(compile(base64.b64decode(sys.argv[1]),'AndroidEmulatorPreview.py','exec'))", payload
         }) info.ArgumentList.Add(argument);
-        return Process.Start(info) ?? throw new InvalidOperationException("WSL lieferte keinen Prozess für das Android-Livebild.");
+        return Process.Start(info) ?? throw new InvalidOperationException(Ui.T("WSL lieferte keinen Prozess für das Android-Livebild."));
     }
 }

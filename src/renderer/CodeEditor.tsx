@@ -1,3 +1,4 @@
+import { ui } from "./uiLanguage";
 import { useEffect, useRef } from "react";
 import { EditorView, basicSetup } from "codemirror";
 import { EditorState } from "@codemirror/state";
@@ -93,7 +94,7 @@ export function CodeEditor({
           EditorState.readOnly.of(readOnly),
           EditorView.editable.of(!readOnly),
           EditorView.contentAttributes.of({
-            "aria-label": "Code-Editor",
+            "aria-label": ui("Code-Editor"),
             spellcheck: "false",
           }),
           EditorView.updateListener.of((update) => {

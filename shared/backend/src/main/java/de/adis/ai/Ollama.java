@@ -44,7 +44,7 @@ public final class Ollama {
     }
     public Object request(String method,String path,Object data)throws Exception {
         if(data instanceof Map<?,?>&&LocalAdisModel.matches(Json.str(Json.map(data),"model",""))){if(path.equals("/api/show"))return localAdis.info();throw new IOException("Das eigene ADIS-Modell wird über seine geprüften lokalen Artefakte verwaltet");}
-        var b=HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofMinutes(5));
+        var b=HttpRequest.newBuilder(base.resolve(path)).timeout(path.equals("/api/version") ? Duration.ofSeconds(2) : Duration.ofMinutes(5));
         b.method(method,data==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(Json.write(data)))
             .header("Content-Type","application/json");
         var res=client.send(b.build(),HttpResponse.BodyHandlers.ofString());

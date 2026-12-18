@@ -4,6 +4,46 @@ import 'package:adis_ki/work_receipts.dart';
 
 void main() {
   test(
+    'Incomplete historical chats retain readable rows and skip invalid actions',
+    () {
+      final messages = [
+        null,
+        true,
+        {'role': 'user', 'content': 'hello'},
+        {'role': 'assistant'},
+      ];
+      expect(visibleTranscript(messages), messages.skip(2).toList());
+      expect(recordList('legacy'), isEmpty);
+      expect(
+        recordList([
+          null,
+          'text',
+          {'name': 'file.apk'},
+        ]),
+        hasLength(1),
+      );
+      expect(
+        chatRecords([
+          null,
+          {'title': 'old'},
+          {'id': ' '},
+          {'id': 'ok'},
+        ]).single['id'],
+        'ok',
+      );
+      expect(hasActionId({'status': 'pending'}), isFalse);
+      expect(
+        readableSources([
+          null,
+          {'url': 'file:///x'},
+          {'url': 'https://example.test/'},
+        ]),
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
     'An execution is folded only when its matching final message exists',
     () {
       final first = {'kind': 'sandbox-result', 'id': 'first'};

@@ -36,7 +36,7 @@ class NeuralSpeech(private val context:Context){
         fun release(){if(player===p)player=null;try{p.release()}catch(_:Exception){}}
         p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         p.setOnCompletionListener{release();if(continuation.isActive)continuation.resume(Unit)}
-        p.setOnErrorListener{_,_,_->release();if(continuation.isActive)continuation.resumeWithException(IllegalStateException("Audio konnte nicht abgespielt werden"));true}
+        p.setOnErrorListener{_,_,_->release();if(continuation.isActive)continuation.resumeWithException(IllegalStateException(ui("Audio konnte nicht abgespielt werden")));true}
         p.setOnPreparedListener{if(continuation.isActive)it.start()else release()}
         continuation.invokeOnCancellation{android.os.Handler(android.os.Looper.getMainLooper()).post{if(player===p){player=null;try{p.stop()}catch(_:Exception){};release()}}}
         try{p.setDataSource(file.absolutePath);p.prepareAsync()}catch(e:Exception){release();if(continuation.isActive)continuation.resumeWithException(e)}

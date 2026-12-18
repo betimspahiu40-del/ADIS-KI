@@ -1,3 +1,4 @@
+import { ui } from "./uiLanguage";
 import React from "react";
 import { Check, ChevronDown, Copy, TerminalSquare } from "lucide-react";
 
@@ -25,9 +26,9 @@ function CopyDetail({ value }: { value: string }) {
   return <button type="button" className="copy-work-detail" onClick={async () => {
     try {
       const result = await window.adis.invoke("clipboard.write", { text: value });
-      setState(result.ok ? "Kopiert" : "Kopieren fehlgeschlagen");
-    } catch { setState("Kopieren fehlgeschlagen"); }
-  }}>{state === "Kopiert" ? <Check size={14} /> : <Copy size={14} />}{state || "Fehler kopieren"}</button>;
+      setState(result.ok ? ui("Kopiert") : ui("Kopieren fehlgeschlagen"));
+    } catch { setState(ui("Kopieren fehlgeschlagen")); }
+  }}>{state === ui("Kopiert") ? <Check size={14} /> : <Copy size={14} />}{state || ui("Fehler kopieren")}</button>;
 }
 
 export function WorkSteps({ steps }: { steps?: WorkStep[] }) {
@@ -51,17 +52,17 @@ function StepGroup({ steps }: { steps: WorkStep[] }) {
   }, [active?.started]);
   const start = Date.parse(active?.started || "");
   const failures = steps.filter(s => s.phase === "failed").length;
-  const caption = active ? active.label : steps.length === 1 ? steps[0].label : steps.length + " Arbeitsschritte";
+  const caption = active ? ui(active.label) : steps.length === 1 ? ui(steps[0].label) : steps.length + ui(" Arbeitsschritte");
   return <details className="work-step">
     <summary><TerminalSquare size={16}/><span role="status">{caption}
-      {active ? " läuft" : failures ? " · " + failures + " fehlgeschlagen" : steps.length === 1 ? " · erledigt" : ""}
+      {active ? ui(" läuft") : failures ? " · " + failures + ui(" fehlgeschlagen") : steps.length === 1 ? ui(" · erledigt") : ""}
       </span>{Number.isFinite(start) && <time> · {Math.max(0, Math.floor((now-start)/1000))} s</time>}<ChevronDown size={15}/></summary>
     <ol className="work-step-list">{steps.map(step => <li key={step.id} data-phase={step.phase}>
-      <TerminalSquare size={14}/> <span>{step.label} · {step.phase === "finished" ? "Erledigt" : step.phase === "failed" ? "Fehler" : "Läuft"}
+      <TerminalSquare size={14}/> <span>{ui(step.label)} · {step.phase === "finished" ? ui("Erledigt") : step.phase === "failed" ? ui("Fehler") : ui("Läuft")}
         {typeof step.durationMs === "number" && step.durationMs >= 1000 ? " · " + Math.floor(step.durationMs / 1000) + " s" : ""}</span>
       {step.detail && <div>{step.detail}</div>}
       {step.phase === "failed" && step.detail && <CopyDetail value={step.detail} />}
-      {step.script && <details><summary><TerminalSquare size={14}/> Skript</summary><pre>{step.script}</pre></details>}
+      {step.script && <details><summary><TerminalSquare size={14}/> {ui("Skript")}</summary><pre>{step.script}</pre></details>}
     </li>)}</ol>
   </details>;
 }

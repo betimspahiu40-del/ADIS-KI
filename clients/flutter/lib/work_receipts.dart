@@ -1,5 +1,26 @@
+import 'ui_language.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+
+/// Ignore malformed or legacy fields individually rather than losing a whole chat.
+List<Map<String, dynamic>> recordList(Object? value) =>
+    value is List ? value.whereType<Map<String, dynamic>>().toList() : const [];
+
+bool hasActionId(Map item) =>
+    item['id'] is String && (item['id'] as String).trim().isNotEmpty;
+
+List<Map<String, dynamic>> chatRecords(Object? value) =>
+    recordList(value).where(hasActionId).toList();
+
+List<Map<String, dynamic>> readableSources(Object? value) =>
+    recordList(value).where((entry) {
+      final address = entry['url'];
+      final url = address is String ? Uri.tryParse(address) : null;
+      return url != null &&
+          url.host.isNotEmpty &&
+          (url.scheme == 'http' || url.scheme == 'https');
+    }).toList();
 
 /// Keep an orphaned execution visible when the final answer never arrived.
 List<dynamic> visibleTranscript(List<dynamic> entries) {
@@ -11,11 +32,9 @@ List<dynamic> visibleTranscript(List<dynamic> entries) {
       .where((id) => id.isNotEmpty)
       .toSet();
   return entries
+      .whereType<Map>()
       .where(
-        (m) =>
-            m is! Map ||
-            m['kind'] != 'sandbox-result' ||
-            !summarized.contains(m['id']),
+        (m) => m['kind'] != 'sandbox-result' || !summarized.contains(m['id']),
       )
       .toList();
 }
@@ -23,9 +42,11 @@ List<dynamic> visibleTranscript(List<dynamic> entries) {
 Map<String, dynamic> executionStep(Map execution, {String? started}) => {
   ...execution.cast<String, dynamic>(),
   'id': 'sandbox-execution',
-  'label': execution['phase'] == 'running' ? 'Befehl' : 'Windows-Skript',
+  'label': execution['phase'] == 'running'
+      ? ui('Befehl')
+      : ui('Windows-Skript'),
   'phase': execution['phase'] == 'running' ? 'requested' : execution['phase'],
-  if (started != null) 'started': started,
+  'started': ?started,
 };
 
 class WorkReceipts extends StatelessWidget {
@@ -42,8 +63,9 @@ class WorkReceipts extends StatelessWidget {
       if (step['phase'] != 'finished' ||
           note is! String ||
           note.trim().isEmpty ||
-          note == previous)
+          note == previous) {
         continue;
+      }
       children.add(
         _ReceiptGroup(key: ValueKey(first), steps: steps.sublist(first, i + 1)),
       );
@@ -63,10 +85,11 @@ class WorkReceipts extends StatelessWidget {
       previous = note;
       first = i + 1;
     }
-    if (first < steps.length)
+    if (first < steps.length) {
       children.add(
         _ReceiptGroup(key: ValueKey(first), steps: steps.sublist(first)),
       );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: children,
@@ -83,12 +106,12 @@ class _ReceiptGroup extends StatelessWidget {
     final failed = steps.where((s) => s['phase'] == 'failed').length;
     final start = DateTime.tryParse(active?['started']?.toString() ?? '');
     final summary = active != null
-        ? "${active['label']} läuft"
+        ? "${ui(active['label']?.toString() ?? '')} ${ui('läuft')}"
         : failed > 0
-        ? '$failed von ${steps.length} fehlgeschlagen'
+        ? "$failed ${ui('von')} ${steps.length} ${ui('fehlgeschlagen')}"
         : steps.length == 1
-        ? "${steps.single['label']} · erledigt"
-        : '${steps.length} Arbeitsschritte';
+        ? "${ui(steps.single['label']?.toString() ?? '')} ${ui('· erledigt')}"
+        : "${steps.length} ${ui('Arbeitsschritte')}";
     return ExpansionTile(
       leading: const Icon(Icons.terminal, size: 18),
       iconColor: Colors.white60,
@@ -116,16 +139,16 @@ class _ReceiptGroup extends StatelessWidget {
             child: ListTile(
               dense: true,
               leading: const Icon(Icons.terminal, size: 16),
-              title: Text(step['label'] ?? ''),
+              title: Text(ui(step['label']?.toString() ?? '')),
               subtitle: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     [
                       switch (step['phase']) {
-                        'finished' => 'Erledigt',
-                        'failed' => 'Fehler',
-                        _ => 'Läuft',
+                        'finished' => ui('Erledigt'),
+                        'failed' => ui('Fehler'),
+                        _ => ui('Läuft'),
                       },
                       if (step['durationMs'] case final int ms when ms >= 1000)
                         '${ms ~/ 1000} s',
@@ -145,7 +168,7 @@ class _ReceiptGroup extends StatelessWidget {
               trailing:
                   step['phase'] == 'failed' && (step['detail'] ?? '').isNotEmpty
                   ? IconButton(
-                      tooltip: 'Fehler kopieren',
+                      tooltip: ui('Fehler kopieren'),
                       icon: const Icon(Icons.copy, size: 16),
                       onPressed: () async {
                         await Clipboard.setData(
@@ -153,7 +176,7 @@ class _ReceiptGroup extends StatelessWidget {
                         );
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Fehler kopiert')),
+                            SnackBar(content: Text(ui('Fehler kopiert'))),
                           );
                         }
                       },
@@ -221,7 +244,7 @@ class ResultFiles extends StatelessWidget {
                 ),
                 onPressed: () => onSave(name),
                 icon: const Icon(Icons.download),
-                label: const Text('APK herunterladen'),
+                label: Text(ui('APK herunterladen')),
               )
             else
               OutlinedButton.icon(
@@ -229,8 +252,8 @@ class ResultFiles extends StatelessWidget {
                 icon: const Icon(Icons.download),
                 label: Text(
                   name.toLowerCase().endsWith('.zip')
-                      ? 'ZIP herunterladen'
-                      : 'Herunterladen',
+                      ? ui('ZIP herunterladen')
+                      : ui('Herunterladen'),
                 ),
               ),
           ],

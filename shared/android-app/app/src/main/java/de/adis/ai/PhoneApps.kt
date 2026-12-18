@@ -20,19 +20,19 @@ object PhoneApps {
         val apps=installed(context);val query=normal(target)
         val exact=apps.filter{it.pkg==target||normal(it.label)==query}
         val candidates=if(exact.isNotEmpty())exact else apps.filter{normal(it.label).contains(query)||normal(it.pkg).contains(query)}
-        check(candidates.size==1){if(candidates.isEmpty())"App nicht gefunden: $target. Mit apps verfügbare Apps abfragen." else "Mehrere Apps passen: "+candidates.joinToString{it.label+" ("+it.pkg+")"}}
-        val app=candidates.single();check(app.pkg !in protected){"Systemfreigaben selbst öffnen."}
+        check(candidates.size==1){if(candidates.isEmpty())"App nicht gefunden: $target. Mit apps verfügbare Apps abfragen." else ui("Mehrere Apps passen: ")+candidates.joinToString{it.label+" ("+it.pkg+")"}}
+        val app=candidates.single();check(app.pkg !in protected){ui("Systemfreigaben selbst öffnen.")}
         val component=app.pkg+"/"+app.activity
         val result=when(via){
             "shizuku"->JSONObject(ShizukuControl.run(context,"/system/bin/am start -W -n '$component'"))
             "termux"->{
-                val launcher=context.packageManager.getLaunchIntentForPackage("com.termux")?:error("Termux ist nicht installiert")
-                (PhoneAccessibilityService.instance?:error("Bedienungshilfe fehlt")).startActivity(launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                val launcher=context.packageManager.getLaunchIntentForPackage("com.termux")?:error(ui("Termux ist nicht installiert"))
+                (PhoneAccessibilityService.instance?:error(ui("Bedienungshilfe fehlt"))).startActivity(launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 delay(600)
                 TermuxControl.run(context,listOf("adis_am=/data/data/com.termux/files/usr/bin/am; if [ ! -x \"\$adis_am\" ]; then printf '%s\\n' 'Termux-Appstarter fehlt: in Termux pkg install termux-am ausführen.' >&2; exit 127; fi; \"\$adis_am\" start --user 0 -W -n '$component'")){}
             }
             "app"->{context.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(app.pkg,app.activity).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));JSONObject().put("ok",true).put("output","Start an Android übergeben: ${app.label} (${app.pkg}). Die sichtbare Oberfläche kann anschließend mit observe geprüft werden.")}
-            else->error("Unbekannter App-Startweg")
+            else->error(ui("Unbekannter App-Startweg"))
         }
         if(Regex("(?i)Error:|Permission Denial|SecurityException|not allowed").containsMatchIn(result.optString("output")))result.put("ok",false)
         if(via=="termux"&&result.optBoolean("ok")){

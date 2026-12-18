@@ -13,6 +13,13 @@ class ConnectionPolicyTest {
     @Test fun firstPairingCanUseConfiguredRoutes(){
         assertEquals(listOf("https://adis-ki:8443"),ConnectionPolicy.routes("",emptyList(),listOf("https://adis-ki:8443"),"",pin,true))
     }
+    @Test fun initialPrivateInstallPrefersLanWhenVpnIsNotRunning() {
+        val lan="https://192.168.10.11:8443"
+        val remote="https://100.80.1.2:8443"
+        val host="https://adis-ki:8443"
+        assertEquals(listOf(lan,host,remote),ConnectionPolicy.routes("",emptyList(),listOf(host,remote,lan),"",pin,false))
+        assertEquals(listOf(lan,remote),ConnectionPolicy.routes(remote,listOf(lan),emptyList(),pin,"",false))
+    }
     @Test fun missingPinCannotAuthorizeBootstrapMigration(){
         assertEquals(listOf("https://local:8443"),ConnectionPolicy.routes("https://local:8443",emptyList(),listOf("https://other:8443"),"","",false))
     }

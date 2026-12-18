@@ -126,13 +126,11 @@ if ($Container) {
     }
     $expectedImage = Invoke-Podman image inspect --format '{{.Id}}' $image
     $existing = Invoke-Podman ps -a --filter "name=^$containerName$" --format '{{.Names}}'
-    $containerStarted = $false
     if ($existing -notcontains $containerName) {
         if (!$StartEmulator) { throw 'Android-Testcontainer läuft noch nicht.' }
         Invoke-Podman run --detach --pull=never --name $containerName --label 'de.adis.role=apk-qa' `
             --network none --device /dev/kvm --memory 3g --cpus 2 --cap-drop all --security-opt no-new-privileges `
-            --env 'EMULATOR_PARAMS=-memory 1536 -no-audio -gpu swiftshader_indirect -accel on' $image | Out-Null
-        $containerStarted = $true
+            --env 'EMULATOR_PARAMS=-memory 1536 -no-snapshot -read-only -no-audio -gpu swiftshader_indirect -accel on' $image | Out-Null
     }
     $instance = (Invoke-Podman container inspect $containerName | Out-String | ConvertFrom-Json)[0]
     $testContainerId = [string]$instance.Id
@@ -145,11 +143,10 @@ if ($Container) {
     if (!$instance.State.Running) {
         if (!$StartEmulator) { throw 'Android-Testcontainer läuft noch nicht.' }
         Invoke-Podman start $testContainerId | Out-Null
-        $containerStarted = $true
     }
     if ($StartEmulator) {
         $bootTimer = [Diagnostics.Stopwatch]::StartNew()
-        while ($bootTimer.Elapsed.TotalSeconds -lt 210) {
+        while ($bootTimer.Elapsed.TotalSeconds -lt 265) {
             Assert-TestActive
             try { if (Test-EmulatorReady) { break } } catch {
                 if ((Invoke-Podman container inspect --format '{{.State.Running}}' $testContainerId) -ne 'true') { throw }
@@ -176,15 +173,21 @@ $avdName = (Invoke-Adb emu avd name | Select-Object -First 1).Trim()
 $expectedAvds = if ($Container) { @('Pixel2') } else { @('ADIS_Generated_QA', 'AdisNested') }
 if ($avdName -notin $expectedAvds) { throw 'Nur ein dedizierter ADIS-Testemulator wird akzeptiert.' }
 if (!(Test-EmulatorReady)) { throw 'Testemulator bootet noch oder Android-Dienste sind nicht startbereit.' }
-if ($Container -and $containerStarted) {
-    Invoke-Adb shell wm size 720x1280 | Out-Null
-    Invoke-Adb shell wm density 320 | Out-Null
+# One fixed ADB request avoids several round trips to the isolated container.
+if ($Container) {
+    $configure = 'wm size 720x1280; wm density 320; cmd connectivity airplane-mode enable; svc wifi disable; svc data disable; settings get global airplane_mode_on; getprop ro.build.version.sdk'
+    $result = @(Invoke-Adb shell $configure)
+    if ($result.Count -lt 2 -or $result[-2].Trim() -ne '1' -or $result[-1].Trim() -notmatch '^\d+$') {
+        throw 'Der Testemulator konnte nicht offline geschaltet werden.'
+    }
+    $androidApi = [int]$result[-1]
+} else {
+    $androidApi = [int](Invoke-Adb shell getprop ro.build.version.sdk | Select-Object -First 1)
+    Invoke-Adb shell cmd connectivity airplane-mode enable | Out-Null
+    Invoke-Adb shell svc wifi disable | Out-Null
+    Invoke-Adb shell svc data disable | Out-Null
+    if ((Invoke-Adb shell settings get global airplane_mode_on | Select-Object -First 1) -ne '1') { throw 'Der Testemulator konnte nicht offline geschaltet werden.' }
 }
-$androidApi = [int](Invoke-Adb shell getprop ro.build.version.sdk | Select-Object -First 1)
-Invoke-Adb shell cmd connectivity airplane-mode enable | Out-Null
-Invoke-Adb shell svc wifi disable | Out-Null
-Invoke-Adb shell svc data disable | Out-Null
-if ((Invoke-Adb shell settings get global airplane_mode_on | Select-Object -First 1) -ne '1') { throw 'Der Testemulator konnte nicht offline geschaltet werden.' }
 $metadata = (& $aapt dump badging $apkPath) -join "`n"
 if ($LASTEXITCODE) { throw 'APK-Metadaten sind nicht lesbar.' }
 $package = [regex]::Match($metadata, "(?m)^package: name='([a-zA-Z0-9_.]+)'").Groups[1].Value

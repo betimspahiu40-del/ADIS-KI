@@ -29,6 +29,72 @@ export async function discoverBackend(project: string): Promise<BackendConfig> {
     pin: normalizePin(runtime.certificateThumbprint),
   };
 }
+export function samePinnedLocalServer(previous: BackendConfig, next: BackendConfig) {
+  try {
+    const isLocal = (s: string) => {
+      const address = new URL(s);
+      return address.protocol === "https:" && !address.username && !address.password &&
+        ["127.0.0.1", "localhost", "[::1]"].includes(address.hostname);
+    };
+    return isLocal(previous.url) && isLocal(next.url) &&
+      /^(?:[0-9A-F]{40}|[0-9A-F]{64})$/.test(normalizePin(previous.pin)) &&
+      normalizePin(previous.pin) === normalizePin(next.pin);
+  } catch { return false; }
+}
+
+// Do not arm a socket "timeout" listener during the handshake. Node reuses that
+// event for request inactivity, including streaming turns and file downloads.
+function pinnedAgent(url: URL, pin: string, signal?: AbortSignal) {
+  if (url.protocol !== "https:") return undefined;
+  const agent = new https.Agent({ keepAlive: false });
+  const expected = normalizePin(pin);
+  agent.createConnection = ((options: tls.ConnectionOptions, callback: (error: Error | null, socket?: tls.TLSSocket) => void) => {
+    // Only hand the socket (and hence any Authorization header) to HTTP after pin verification.
+    const socket = tls.connect({ ...options, rejectUnauthorized: false });
+    let returned = false;
+    const handshake = setTimeout(() => finish(new Error("TLS-Verbindungsaufbau hat zu lange gedauert")), 30000);
+    handshake.unref();
+    const abort = () => finish(new Error("Verbindungsaufbau abgebrochen"));
+    const closed = () => finish(new Error("TLS-Verbindung vor der Bestätigung getrennt"));
+    function finish(error: Error | null) {
+      if (returned) return;
+      returned = true;
+      clearTimeout(handshake);
+      signal?.removeEventListener("abort", abort);
+      socket.off("close", closed);
+      socket.off("secureConnect", verify);
+      socket.off("error", finish);
+      if (error) socket.destroy();
+      callback(error, error ? undefined : socket);
+    }
+    function verify() {
+      const raw = socket.getPeerCertificate()?.raw;
+      const actual = raw && createHash(expected.length === 40 ? "sha1" : "sha256")
+        .update(raw).digest("hex").toUpperCase();
+      finish(actual === expected ? null :
+        new Error("Backend-Zertifikat stimmt nicht mit der lokalen Kopplung überein"));
+    }
+    socket.once("error", finish);
+    socket.once("close", closed);
+    socket.once("secureConnect", verify);
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    // The agent must wait for callback. A synchronous return skips verification.
+    return undefined;
+  }) as unknown as typeof agent.createConnection;
+  return agent;
+}
+
+export function backendIdleLimit(endpoint: string, streaming: boolean, audio: boolean) {
+  if (streaming) return 1_200_000;
+  if (audio) return 90_000;
+  if (endpoint === "/health") return 8000;
+  if (endpoint === "/models/info" || endpoint === "/files/upload" ||
+      endpoint.startsWith("/generation/") || endpoint.endsWith("/result")) return 180_000;
+  if (endpoint.endsWith("/poll")) return 45_000;
+  return 30_000;
+}
+
 export class Backend {
   constructor(public readonly config: BackendConfig, private readonly language = Intl.DateTimeFormat().resolvedOptions().locale) {
     this.validate();
@@ -59,19 +125,7 @@ export class Backend {
     await mkdir(path.dirname(destination), { recursive: true });
     const temporary = path.join(path.dirname(destination), `.adis-media-${randomUUID()}.part`);
     const url = new URL(`/api/v1/files/${encodeURIComponent(name)}`, this.config.url);
-    let agent: https.Agent | undefined;
-    if (url.protocol === "https:") {
-      agent = new https.Agent({ keepAlive: false });
-      agent.createConnection = ((options: any, callback: any) => {
-        const socket = tls.connect({ ...options, rejectUnauthorized: false }); let returned = false;
-        const finish = (error: Error | null) => { if (returned) return; returned = true; callback(error, error ? undefined : socket); };
-        socket.once("secureConnect", () => {
-          const raw = socket.getPeerCertificate().raw, expected = normalizePin(this.config.pin);
-          if (!raw || createHash(expected.length === 40 ? "sha1" : "sha256").update(raw).digest("hex").toUpperCase() !== expected) { const error = new Error("Backend-Zertifikat stimmt nicht mit der lokalen Kopplung überein"); finish(error); socket.destroy(error); } else finish(null);
-        });
-        socket.once("error", finish); socket.setTimeout(15000, () => socket.destroy(new Error("TLS-Zeitlimit"))); return undefined as any;
-      }) as any;
-    }
+    const agent = pinnedAgent(url, this.config.pin, signal);
     try {
       const size = await new Promise<number>((resolve, reject) => {
         const request = (url.protocol === "https:" ? https : http).request(url, { method: "GET", headers: { Authorization: `Bearer ${this.config.token}` }, agent, signal }, (response) => {
@@ -110,41 +164,7 @@ export class Backend {
       headers["Content-Type"] = "application/json";
       headers["Content-Length"] = String(data.length);
     }
-    let agent: https.Agent | undefined;
-    if (url.protocol === "https:") {
-      agent = new https.Agent({ keepAlive: false });
-      agent.createConnection = ((options: any, callback: any) => {
-        const socket = tls.connect({ ...options, rejectUnauthorized: false });
-        let returned = false;
-        const finish = (error: Error | null) => {
-          if (returned) return;
-          returned = true;
-          callback(error, error ? undefined : socket);
-        };
-        socket.once("secureConnect", () => {
-          const raw = socket.getPeerCertificate().raw;
-          const expected = normalizePin(this.config.pin);
-          if (
-            !raw ||
-            createHash(expected.length === 40 ? "sha1" : "sha256")
-              .update(raw)
-              .digest("hex")
-              .toUpperCase() !== expected
-          ) {
-            const e = new Error(
-              "Backend-Zertifikat stimmt nicht mit der lokalen Kopplung überein",
-            );
-            finish(e);
-            socket.destroy(e);
-          } else finish(null);
-        });
-        socket.once("error", finish);
-        socket.setTimeout(15000, () =>
-          socket.destroy(new Error("TLS-Zeitlimit")),
-        );
-        return undefined as any;
-      }) as any;
-    }
+    const agent = pinnedAgent(url, this.config.pin, signal);
     return await new Promise((resolve, reject) => {
       const req = (url.protocol === "https:" ? https : http).request(
         url,
@@ -154,7 +174,7 @@ export class Backend {
             const chunks: Buffer[] = []; let size = 0;
             if (!(res.headers["content-type"] || "").startsWith("audio/wav")) { req.destroy(new Error("Backend liefert keine WAV-Datei")); return; }
             res.on("data", (chunk: Buffer) => { size += chunk.length; if (size > 10 * 1024 * 1024) req.destroy(new Error("Sprachabschnitt zu groß")); else chunks.push(chunk); });
-            res.on("end", () => { const wave = Buffer.concat(chunks); agent?.destroy(); if (wave.toString("ascii", 0, 4) !== "RIFF" || wave.toString("ascii", 8, 12) !== "WAVE") reject(new Error("Ungültiges WAV-Audio")); else resolve(wave); });
+            res.on("end", () => { const wave = Buffer.concat(chunks); if (wave.toString("ascii", 0, 4) !== "RIFF" || wave.toString("ascii", 8, 12) !== "WAVE") reject(new Error("Ungültiges WAV-Audio")); else resolve(wave); });
             res.on("error", reject); return;
           }
           let pending = "";
@@ -199,19 +219,17 @@ export class Backend {
               } else resolve(JSON.parse(pending || "{}"));
             } catch (e) {
               reject(e);
-            } finally {
-              agent?.destroy();
             }
           });
           res.on("error", reject);
         },
       );
-      req.setTimeout(onChunk ? 1_200_000 : binary ? 90000 : 15000, () =>
+      req.setTimeout(backendIdleLimit(endpoint, !!onChunk, binary), () =>
         req.destroy(new Error("Backend-Zeitlimit")),
       );
-      req.on("error", reject);
+      req.once("error", reject);
       if (data) req.write(data);
       req.end();
-    });
+    }).finally(() => agent?.destroy());
   }
 }

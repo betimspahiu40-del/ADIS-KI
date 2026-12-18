@@ -12,12 +12,12 @@ class ControlShellService : IControlShell.Stub() {
     override fun run(script:String,timeoutSeconds:Int):String {
         require(script.isNotBlank()&&script.length<=20000)
         val limit=timeoutSeconds.coerceIn(1,120)
-        check(java.io.File("/system/bin/setsid").canExecute()&&java.io.File("/system/bin/timeout").canExecute()){"Android stellt keinen begrenzten Shell-Runner bereit."}
+        check(java.io.File("/system/bin/setsid").canExecute()&&java.io.File("/system/bin/timeout").canExecute()){ui("Android stellt keinen begrenzten Shell-Runner bereit.")}
         val wrapper="echo ADIS_GROUP:"+'$'+'$'+"; exec /system/bin/timeout -k 5 $limit /system/bin/sh -c \""+'$'+"1\""
         val p=ProcessBuilder("/system/bin/setsid","/system/bin/sh","-c",wrapper,"adis-shell",script).redirectErrorStream(true).start();process=p
         val output=StringBuilder();val stream=p.inputStream.bufferedReader(Charsets.UTF_8)
         val prefix=stream.readLine()?:"";group=prefix.removePrefix("ADIS_GROUP:").toIntOrNull()?:0
-        if(group<=1){p.destroyForcibly();error("Shell-Prozessgruppe konnte nicht geprüft werden")}
+        if(group<=1){p.destroyForcibly();error(ui("Shell-Prozessgruppe konnte nicht geprüft werden"))}
         val reader=Thread{try{stream.use{input->val buffer=CharArray(4096);while(true){val n=input.read(buffer);if(n<0)break;synchronized(output){val remaining=48000-output.length;if(remaining>0)output.append(buffer,0,minOf(n,remaining))}}}}catch(_:Exception){}}.apply{start()}
         return try {
             val ended=p.waitFor((limit+6).toLong(),TimeUnit.SECONDS)

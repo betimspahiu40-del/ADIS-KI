@@ -1,3 +1,4 @@
+import 'ui_language.dart';
 import 'package:flutter/services.dart';
 
 import 'dart:io';
@@ -31,7 +32,7 @@ class Workspace {
     if (relative.startsWith('/') ||
         relative.contains('\\') ||
         relative.split('/').contains('..')) {
-      throw const FileSystemException('Pfad außerhalb des Projekts');
+      throw FileSystemException(ui('Pfad außerhalb des Projekts'));
     }
     final base = await Directory(root).resolveSymbolicLinks();
     var current = base;
@@ -40,8 +41,8 @@ class Workspace {
       current = '$current/$part';
       if (await FileSystemEntity.type(current, followLinks: false) ==
           FileSystemEntityType.link) {
-        throw const FileSystemException(
-          'Symbolische Links sind nicht freigegeben',
+        throw FileSystemException(
+          ui('Symbolische Links sind nicht freigegeben'),
         );
       }
     }
@@ -56,7 +57,7 @@ class Workspace {
       final results = <Map<String, dynamic>>[];
       final entries = args['files'] as List;
       if (entries.isEmpty || entries.length > 8) {
-        throw const FormatException('1 bis 8 Dateien pro Gruppe');
+        throw FormatException(ui('1 bis 8 Dateien pro Gruppe'));
       }
       for (final entry in entries) {
         try {
@@ -98,7 +99,7 @@ class Workspace {
     if (action == 'file.read') {
       final file = File(await path(args['path'] as String));
       if (await file.length() > 16 * 1024 * 1024) {
-        throw const FileSystemException('Datei für direkten Editor zu groß');
+        throw FileSystemException(ui('Datei für direkten Editor zu groß'));
       }
       final bytes = await file.readAsBytes();
       final text = utf8.decode(bytes);
@@ -121,12 +122,12 @@ class Workspace {
       final file = File(await path(args['path'] as String));
       final bytes = utf8.encode(args['content'] as String);
       if (bytes.length > 1024 * 1024) {
-        throw const FileSystemException('Schreibabschnitt maximal 1 MiB');
+        throw FileSystemException(ui('Schreibabschnitt maximal 1 MiB'));
       }
       if (await file.exists()) {
         final previous = await file.readAsBytes();
         if (args['expectedHash'] != sha256.convert(previous).toString()) {
-          throw const FileSystemException('Konflikt: Datei zuerst lesen');
+          throw FileSystemException(ui('Konflikt: Datei zuerst lesen'));
         }
         final backup = File(
           '${await path('.adis-history')}/${const Uuid().v4()}',
@@ -134,7 +135,7 @@ class Workspace {
         await backup.parent.create(recursive: true);
         await backup.writeAsBytes(previous);
       } else if (args['expectedHash'] != null) {
-        throw const FileSystemException('Neue Datei erwartet keinen Hash');
+        throw FileSystemException(ui('Neue Datei erwartet keinen Hash'));
       }
       await file.parent.create(recursive: true);
       final temporary = File('${file.path}.adis-${const Uuid().v4()}');
@@ -269,7 +270,7 @@ class CredentialVault {
 
   Future<void> write({required String key, required String value}) async {
     if (!await available()) {
-      throw StateError('Betriebssystem-Schlüsselbund nicht aktiv');
+      throw StateError(ui('Betriebssystem-Schlüsselbund nicht aktiv'));
     }
     if (!Platform.isLinux) {
       await apple.invokeMethod<void>('write', {
@@ -296,6 +297,6 @@ class CredentialVault {
         return -1;
       },
     );
-    if (status != 0) throw StateError('Schlüsselbund konnte nicht speichern');
+    if (status != 0) throw StateError(ui('Schlüsselbund konnte nicht speichern'));
   }
 }

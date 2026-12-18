@@ -1,3 +1,4 @@
+import { ui, deviceLanguage } from "./uiLanguage";
 import React, { useEffect, useRef, useState } from "react";
 import { BackendPairing } from "./BackendPairing";
 import { reconnectDelay, selectChatModel } from "../shared/backendState";
@@ -233,7 +234,7 @@ function App() {
       try {
         const status = await api("backend.health");
         if (stopped || sequence !== refreshSeq.current) return;
-        if (status?.name !== "ADIS KI") throw new Error("Backend nicht bereit");
+        if (status?.name !== "ADIS KI") throw new Error(ui("Backend nicht bereit"));
         failures = 0;
         setHealth(status);
         if (!status.ollama) loaded.current = false;
@@ -242,7 +243,7 @@ function App() {
         if (stopped || sequence !== refreshSeq.current) return;
         failures++;
         loaded.current = false;
-        setHealth((previous: any) => ({ contextCapacity: previous?.contextCapacity, error: "Verbindung wird wiederhergestellt …" }));
+        setHealth((previous: any) => ({ contextCapacity: previous?.contextCapacity, error: ui("Verbindung wird wiederhergestellt …") }));
       } finally {
         running = false;
         if (!stopped) timer = window.setTimeout(probe, reconnectDelay(failures));
@@ -291,7 +292,7 @@ function App() {
     setTab("files");
   };
   const openChat = async (id: string) => {
-    if (busy) throw new Error("Laufenden Auftrag zuerst stoppen");
+    if (busy) throw new Error(ui("Laufenden Auftrag zuerst stoppen"));
     const c = await api("chat.get", { id });
     activeChat.current = id;
     setChat(c);
@@ -302,7 +303,7 @@ function App() {
   };
   const selectProject = async (p: Workspace) => {
     selectionEpoch.current++;
-    if (busy) throw new Error("Laufenden Auftrag zuerst stoppen");
+    if (busy) throw new Error(ui("Laufenden Auftrag zuerst stoppen"));
     await api("project.select", { id: p.id });
     const selected = await api("bootstrap");
     setPrefs(selected.prefs);
@@ -345,16 +346,16 @@ function App() {
   const send = async (content = input, voice = false): Promise<string | undefined> => {
     if ((!content.trim() && !attachments.length) || busy) return;
     const command = chatCommand(content, speedMode);
-    if (command.notice) setNotice(command.status ? (health?.ollama ? "Backend und Modell bereit" : "Backendstatus prüfen") : command.notice);
+    if (command.notice) setNotice(command.status ? (health?.ollama ? ui("Backend und Modell bereit") : ui("Backendstatus prüfen")) : command.notice);
     setSpeedMode(command.mode);
     content = command.text;
     if (!content.trim()) { setInput(""); return; }
     const generation = generationCommand(content);
-    if (!project && !generation) throw new Error("Bitte zuerst einen Projektordner öffnen");
-    if (generation && attachments.length) throw new Error("Bild- und Videobefehle verwenden derzeit eine Textbeschreibung. Angehängte Bilder zuerst entfernen.");
+    if (!project && !generation) throw new Error(ui("Bitte zuerst einen Projektordner öffnen"));
+    if (generation && attachments.length) throw new Error(ui("Bild- und Videobefehle verwenden derzeit eine Textbeschreibung. Angehängte Bilder zuerst entfernen."));
     let c = chat;
     if (!c) {
-      c = await api("chat.create", { title: "Neue Aufgabe" });
+      c = await api("chat.create", { title: ui("Neue Aufgabe") });
       setPrefs((p) =>
         p && project
           ? {
@@ -379,7 +380,7 @@ function App() {
     setInput("");
     setAttachments([]);
     setStream("");
-    setActivity(generation ? `${generation.profile} · Auftrag wird vorbereitet …` : "Modell wird angefragt …");
+    setActivity(generation ? `${generation.profile} · ${ui("Auftrag wird vorbereitet …")}` : ui("Modell wird angefragt …"));
     setWorkSteps([]);
     setChat({
       ...c,
@@ -429,7 +430,7 @@ function App() {
         if (event.error) { pendingVoice.reject(new Error(event.error)); voiceReply.current = undefined; }
         else if (event.done && event.message) { pendingVoice.resolve(event.message.content || ""); voiceReply.current = undefined; }
       }
-      if (event.type === "chatEnd" && pendingVoice && pendingVoice.chat === event.chat) { pendingVoice.reject(new Error("Keine vollständige Sprachantwort erhalten")); voiceReply.current = undefined; }
+      if (event.type === "chatEnd" && pendingVoice && pendingVoice.chat === event.chat) { pendingVoice.reject(new Error(ui("Keine vollständige Sprachantwort erhalten"))); voiceReply.current = undefined; }
       if (event.type === "chat" && event.chat === activeChat.current) {
         if (event.contextUsage) setContextUsage(event.contextUsage);
         if (event.delta) setStream((t) => t + event.delta);
@@ -689,7 +690,7 @@ function App() {
       {computer && (
         <div
           className={`computer-presence ${computerEdges ? "edges" : "dot"}`}
-          aria-label="Bildschirmfreigabe aktiv"
+          aria-label={ui("Bildschirmfreigabe aktiv")}
         >
           <div className="computer-presence-dot" />
           {computerEdges && <div className="computer-presence-border" />}
@@ -702,23 +703,23 @@ function App() {
           <span>KI Desktop</span>
         </div>
         <div className="title-center">
-          <span className="kbd">⌘</span> Dein eigener Coding Workspace
+          <span className="kbd">⌘</span> {ui("Dein eigener Coding Workspace")}
         </div>
         <div className="window-controls">
           <button
-            aria-label="Minimieren"
+            aria-label={ui("Minimieren")}
             onClick={() => safe(() => api("window.minimize"))}
           >
             <Minus size={15} />
           </button>
           <button
-            aria-label="Maximieren"
+            aria-label={ui("Maximieren")}
             onClick={() => safe(() => api("window.maximize"))}
           >
             <Maximize2 size={13} />
           </button>
           <button
-            aria-label="Schließen"
+            aria-label={ui("Schließen")}
             onClick={() => safe(() => api("window.close"))}
           >
             <X size={16} />
@@ -728,26 +729,26 @@ function App() {
       <aside className="sidebar">
         <div className="workspace-heading">
           <span>WORKSPACE</span>
-          <button title="Projekt öffnen" onClick={() => safe(openProject)}>
+          <button title={ui("Projekt öffnen")} onClick={() => safe(openProject)}>
             <Plus size={16} />
           </button>
         </div>
         <button className="new-task" onClick={newTask}>
           <Plus size={16} />
-          Neue Aufgabe<span>Neu</span>
+          {ui("Neue Aufgabe")}<span>{ui("Neu")}</span>
         </button>
         <div className="sidebar-search">
           <Search size={14} />
           <input
-            aria-label="Chats suchen"
+            aria-label={ui("Chats suchen")}
             value={chatSearch}
             onChange={(e) => setChatSearch(e.target.value)}
-            placeholder="Chats durchsuchen"
+            placeholder={ui("Chats durchsuchen")}
           />
         </div>
         <div className="section-label">
-          PROJEKTE
-          <button onClick={() => safe(openProject)} title="Projekt hinzufügen">
+          {ui("PROJEKTE")}
+          <button onClick={() => safe(openProject)} title={ui("Projekt hinzufügen")}>
             <FolderOpen size={14} />
           </button>
         </div>
@@ -766,14 +767,14 @@ function App() {
           {!prefs?.projects.length && (
             <button className="empty-project" onClick={() => safe(openProject)}>
               <FolderOpen size={17} />
-              Projektordner öffnen
+              {ui("Projektordner öffnen")}
             </button>
           )}
         </div>
         <div className="section-label">
-          {globalHistory ? "ALLE CHATS" : "PROJEKTAUFGABEN"}
+          {globalHistory ? ui("ALLE CHATS") : ui("PROJEKTAUFGABEN")}
           <button
-            title="Globale / Projekt-Chats"
+            title={ui("Globale / Projekt-Chats")}
             onClick={() => setGlobalHistory((v) => !v)}
           >
             <Clock size={12} />
@@ -800,18 +801,18 @@ function App() {
             ))}
           {!scopedChats.length && (
             <p className="muted small sidebar-hint">
-              Deine Aufgaben werden im gemeinsamen Backend gespeichert.
+              {ui("Deine Aufgaben werden im gemeinsamen Backend gespeichert.")}
             </p>
           )}
         </div>
         <nav className="sidebar-nav">
           {[
             ["mission", "Mission Control", Activity],
-            ["models", "Modelle", Zap],
-            ["plugins", "Plugins", Plug],
-            ["mcp", "MCP-Server", Code2],
+            ["models", ui("Modelle"), Zap],
+            ["plugins", ui("Plugins"), Plug],
+            ["mcp", ui("MCP-Server"), Code2],
             ["computer", "Computer Use", Monitor],
-            ["settings", "Einstellungen", Settings],
+            ["settings", ui("Einstellungen"), Settings],
           ].map(([id, label, Icon]: any) => (
             <button
               key={id}
@@ -845,14 +846,14 @@ function App() {
         <div className="profile">
           <div className="avatar">A</div>
           <div>
-            <strong>Lokal. Persönlich.</strong>
+            <strong>{ui("Lokal. Persönlich.")}</strong>
             <span>
               <i className={isOnline ? "online" : ""} />
-              {isBackendOnline ? "Backend verbunden" : configured ? "Verbinde erneut …" : "Backend nicht bereit"}
+              {isBackendOnline ? ui("Backend verbunden") : configured ? ui("Verbinde erneut …") : ui("Backend nicht bereit")}
             </span>
           </div>
           <button
-            aria-label="Status aktualisieren"
+            aria-label={ui("Status aktualisieren")}
             onClick={() => safe(refresh)}
           >
             <RefreshCw size={14} />
@@ -868,20 +869,20 @@ function App() {
           <div className="breadcrumb">
             <Folder size={15} />
             <button onClick={() => safe(() => api("folder.show"))}>
-              {project?.name || "Kein Projekt ausgewählt"}
+              {project?.name || ui("Kein Projekt ausgewählt")}
             </button>
             <ChevronRight size={12} />
             <span>
               {page === "chat"
-                ? chat?.title || "Neue Aufgabe"
+                ? chat?.title || ui("Neue Aufgabe")
                 : (
                     {
                       mission: "Mission Control",
                       models: "Model Center",
                       plugins: "Plugin Center",
-                      mcp: "MCP-Server",
+                      mcp: ui("MCP-Server"),
                       computer: "Computer Use",
-                      settings: "Einstellungen",
+                      settings: ui("Einstellungen"),
                     } as any
                   )[page]}
             </span>
@@ -891,10 +892,10 @@ function App() {
               <span
                 className={isOnline ? "online-indicator" : "offline-indicator"}
               />
-              {isOnline ? "Lokal bereit" : isBackendOnline ? "Modell nicht bereit" : "Offline"}
+              {isOnline ? ui("Lokal bereit") : isBackendOnline ? ui("Modell nicht bereit") : ui("Offline")}
             </span>
             <button
-              title="Terminal"
+              title={ui("Terminal")}
               className={terminalShown ? "is-on" : ""}
               onClick={() => {
                 if (!terminals.length && project) safe(() => startTerminal());
@@ -904,7 +905,7 @@ function App() {
               <PanelBottom size={17} />
             </button>
             <button
-              title="Dateien und Änderungen"
+              title={ui("Dateien und Änderungen")}
               className={right ? "is-on" : ""}
               onClick={() => setRight((v) => !v)}
             >
@@ -920,24 +921,23 @@ function App() {
                   {!chat?.messages?.length && !busy ? (
                     <div className="welcome">
                       <div className="intro-label">
-                        <span className="mini-spark">✳</span> DEIN PROJEKT.
-                        DEINE MÖGLICHKEITEN.
+                        <span className="mini-spark">✳</span> {ui("DEIN PROJEKT. DEINE MÖGLICHKEITEN.")}
                       </div>
                       <h1>
-                        Was bauen wir
+                        {ui("Was bauen wir")}
                         <br />
-                        <em>heute zusammen?</em>
+                        <em>{ui("heute zusammen?")}</em>
                       </h1>
                       <p>
-                        Von der ersten Idee bis zum echten Build.
+                        {ui("Von der ersten Idee bis zum echten Build.")}
                         <br />
-                        Direkt auf deinem PC. Mit deiner lokalen KI.
+                        {ui("Direkt auf deinem PC. Mit deiner lokalen KI.")}
                       </p>
                       <div className="quick-actions">
                         <button onClick={() => safe(openProject)}>
                           <FolderOpen size={19} />
-                          <strong>Projekt öffnen</strong>
-                          <span>Code erkunden und weiterbauen</span>
+                          <strong>{ui("Projekt öffnen")}</strong>
+                          <span>{ui("Code erkunden und weiterbauen")}</span>
                           <ChevronRight size={15} />
                         </button>
                         <button
@@ -951,8 +951,8 @@ function App() {
                           }
                         >
                           <Code2 size={19} />
-                          <strong>Projekt verstehen</strong>
-                          <span>Architektur und nächste Schritte</span>
+                          <strong>{ui("Projekt verstehen")}</strong>
+                          <span>{ui("Architektur und nächste Schritte")}</span>
                           <ChevronRight size={15} />
                         </button>
                         <button
@@ -960,8 +960,8 @@ function App() {
                           onClick={() => safe(() => startTerminal())}
                         >
                           <TerminalSquare size={19} />
-                          <strong>Terminal starten</strong>
-                          <span>PowerShell und CMD · ConPTY</span>
+                          <strong>{ui("Terminal starten")}</strong>
+                          <span>{ui("PowerShell und CMD · ConPTY")}</span>
                           <ChevronRight size={15} />
                         </button>
                       </div>
@@ -974,14 +974,14 @@ function App() {
                             })
                           }
                         >
-                          <Clock size={15} /> Unterbrochenen Auftrag öffnen
+                          <Clock size={15} /> {ui("Unterbrochenen Auftrag öffnen")}
                         </button>
                       )}
                       <div className="welcome-footer">
                         <Shield size={13} />
                         {prefs?.executionMode === "full"
-                          ? "Vollzugriff für dieses Projekt ist aktiv."
-                          : "Du entscheidest über den Zugriff deiner KI."}
+                          ? ui("Vollzugriff für dieses Projekt ist aktiv.")
+                          : ui("Du entscheidest über den Zugriff deiner KI.")}
                       </div>
                     </div>
                   ) : (
@@ -1002,7 +1002,7 @@ function App() {
                               {m.role === "user" ? "A" : "✳"}
                             </span>
                             <strong>
-                              {m.role === "user" ? "Du" : "ADIS KI"}
+                              {m.role === "user" ? ui("Du") : "ADIS KI"}
                             </strong>
                             {m.model && <span>{m.model}</span>}
                           </div>
@@ -1020,7 +1020,7 @@ function App() {
                                     <img
                                       key={a.id || a.name}
                                       src={a.preview}
-                                      alt={a.name || "Angehängtes Bild"}
+                                      alt={a.name || ui("Angehängtes Bild")}
                                     />
                                   ))}
                               </div>
@@ -1028,7 +1028,7 @@ function App() {
                           {Array.isArray(m.sources) && m.sources.length > 0 && (
                             <details className="message-sources">
                               <summary>
-                                <Link2 size={12} /> Quellen{" "}
+                                <Link2 size={12} /> {ui("Quellen")}{" "}
                                 <span>{m.sources.length}</span>
                               </summary>
                               <div>
@@ -1067,7 +1067,7 @@ function App() {
                                 }
                               >
                                 <Copy size={12} />
-                                Kopieren
+                                {ui("Kopieren")}
                               </button>
                               {m.status && m.status !== "completed" && (
                                 <span>{m.status}</span>
@@ -1089,9 +1089,9 @@ function App() {
                           )}
                           <div className="activity">
                             <LoaderCircle size={13} className="spin" />
-                            {activity || "Arbeitet …"}
+                            {activity || ui("Arbeitet …")}
                           </div>
-                          {generationProgress?.totalSteps > 0 && <progress aria-label="Generierungsfortschritt" max={generationProgress.totalSteps} value={generationProgress.step || 0} />}
+                          {generationProgress?.totalSteps > 0 && <progress aria-label={ui("Generierungsfortschritt")} max={generationProgress.totalSteps} value={generationProgress.step || 0} />}
                           {tools
                             .filter((t) => t.status === "running")
                             .slice(-3)
@@ -1099,7 +1099,7 @@ function App() {
                               <div className="inline-tool" key={t.id}>
                                 <TerminalSquare size={13} />
                                 {t.tool}
-                                <span>läuft</span>
+                                <span>{ui("läuft")}</span>
                               </div>
                             ))}
                         </article>
@@ -1113,7 +1113,7 @@ function App() {
                     {attachments.length > 0 && (
                       <div
                         className="composer-attachments"
-                        aria-label="Angehängte Bilder"
+                        aria-label={ui("Angehängte Bilder")}
                       >
                         {attachments.map((a) => (
                           <div className="attachment-preview" key={a.id}>
@@ -1138,10 +1138,10 @@ function App() {
                       </div>
                     )}
                     <textarea
-                      aria-label="Aufgabe beschreiben"
+                      aria-label={ui("Aufgabe beschreiben")}
                       placeholder={
                         project
-                          ? "Beschreibe, was du bauen oder ändern möchtest …"
+                          ? ui("Beschreibe, was du bauen oder ändern möchtest …")
                           : "/Bild Beschreibung oder /video Beschreibung · Projekte über Ordner öffnen …"
                       }
                       value={input}
@@ -1155,9 +1155,9 @@ function App() {
                     />
                     <div className="composer-bottom">
                       <div className="composer-left">
-                        <button className="voice-launch" title="Mit ADIS KI telefonieren" aria-label="Mit ADIS KI telefonieren" disabled={busy || !project || !isOnline} onClick={() => setVoiceOpen(true)}><Phone size={18}/></button>
+                        <button className="voice-launch" title={ui("Mit ADIS KI telefonieren")} aria-label={ui("Mit ADIS KI telefonieren")} disabled={busy || !project || !isOnline} onClick={() => setVoiceOpen(true)}><Phone size={18}/></button>
                         <button
-                          title="Bilder anhängen"
+                          title={ui("Bilder anhängen")}
                           disabled={busy}
                           onClick={() =>
                             safe(async () => {
@@ -1176,7 +1176,7 @@ function App() {
                           <ImagePlus size={18} />
                         </button>
                         <select
-                          aria-label="Modell"
+                          aria-label={ui("Modell")}
                           value={composerProfile || model}
                           disabled={busy || !!generationCommand(input)}
                           onChange={(e) => { setGenerationProfile(""); setGenerationProgress(undefined); setModel(e.target.value); }}
@@ -1188,16 +1188,16 @@ function App() {
                             </option>
                           ))}
                         </select>
-                        {!composerProfile && <EffortPicker level={prefs?.reasoning || "medium"} model={model} mode={speedMode} disabled={busy} onLevel={v => safe(() => savePrefs({ reasoning: v }))} onMode={v => { setSpeedMode(v); setNotice(v === "normal" ? "Standard angewendet" : "Schnellprojektmodus angewendet · nur nächster Auftrag"); }} />}
+                        {!composerProfile && <EffortPicker level={prefs?.reasoning || "medium"} model={model} mode={speedMode} disabled={busy} onLevel={v => safe(() => savePrefs({ reasoning: v }))} onMode={v => { setSpeedMode(v); setNotice(v === "normal" ? ui("Standard angewendet") : ui("Schnellprojektmodus angewendet · nur nächster Auftrag")); }} />}
                         <span className="agent-mode">
                           <Zap size={12} />
-                          Agent
+                          {ui("Agent")}
                         </span>
                       </div>
                       {busy ? (
                         <button
                           className="send stop"
-                          title="Auftrag stoppen"
+                          title={ui("Auftrag stoppen")}
                           onClick={() => safe(() => api("agent.stop"))}
                         >
                           <Square size={14} fill="currentColor" />
@@ -1205,7 +1205,7 @@ function App() {
                       ) : (
                         <button
                           className="send"
-                          title="Aufgabe senden"
+                          title={ui("Aufgabe senden")}
                           disabled={
                             (!input.trim() && !attachments.length) ||
                             (!project && !generationCommand(input)?.prompt) ||
@@ -1234,30 +1234,30 @@ function App() {
                           <Shield size={12} />
                         )}
                         {prefs?.executionMode === "full"
-                          ? "Vollzugriff · Projekt"
-                          : "Ausführung nach Freigabe"}
+                          ? ui("Vollzugriff · Projekt")
+                          : ui("Ausführung nach Freigabe")}
                         <ChevronDown size={10} />
                       </button>
                       {accessMenu && (
                         <div
                           className="access-menu"
                           role="menu"
-                          aria-label="Ausführungszugriff"
+                          aria-label={ui("Ausführungszugriff")}
                         >
                           <div className="access-menu-heading">
-                            Zugriff · {project?.name}
+                            {ui("Zugriff ·")} {project?.name}
                           </div>
                           {(
                             [
                               [
                                 "ask",
-                                "Nach Freigabe",
-                                "Dateiänderungen und Skripte einzeln bestätigen.",
+                                ui("Nach Freigabe"),
+                                ui("Dateiänderungen und Skripte einzeln bestätigen."),
                               ],
                               [
                                 "full",
-                                "Vollzugriff",
-                                "Skripte und Werkzeuge ohne weitere Einzelabfrage ausführen.",
+                                ui("Vollzugriff"),
+                                ui("Skripte und Werkzeuge ohne weitere Einzelabfrage ausführen."),
                               ],
                             ] as const
                           ).map(([mode, label, description]) => (
@@ -1290,49 +1290,48 @@ function App() {
                             </button>
                           ))}
                           <p>
-                            Gilt für dieses Projekt. STOPP bleibt jederzeit
-                            verfügbar.
+                            {ui("Gilt für dieses Projekt. STOPP bleibt jederzeit verfügbar.")}
                           </p>
                         </div>
                       )}
                     </div>
-                    <span>ADIS KI kann Fehler machen.</span>
+                    <span>{ui("ADIS KI kann Fehler machen.")}</span>
                   </div>
                 </div>
               </>
             )}
             {page === "mission" && (
               <div className="page">
-                <div className="eyebrow">EIN KLARER BLICK</div>
+                <div className="eyebrow">{ui("EIN KLARER BLICK")}</div>
                 <h1>
                   Mission Control
                   <span className="heading-dot" />
                 </h1>
                 <p className="subtitle">
-                  Echte Aktionen. Nachvollziehbare Ergebnisse.
+                  {ui("Echte Aktionen. Nachvollziehbare Ergebnisse.")}
                 </p>
                 <div className="status-grid">
                   <div>
                     <Activity />
-                    <span>Auftrag</span>
-                    <strong>{busy ? "Läuft" : "Bereit"}</strong>
+                    <span>{ui("Auftrag")}</span>
+                    <strong>{busy ? ui("Läuft") : ui("Bereit")}</strong>
                   </div>
                   <div>
                     <Code2 />
-                    <span>Werkzeuge</span>
+                    <span>{ui("Werkzeuge")}</span>
                     <strong>{tools.length}</strong>
                   </div>
                   <div>
                     <Shield />
-                    <span>Freigaben</span>
+                    <span>{ui("Freigaben")}</span>
                     <strong>{approvals.length}</strong>
                   </div>
                 </div>
-                <h3>Aktionsverlauf</h3>
+                <h3>{ui("Aktionsverlauf")}</h3>
                 {!tools.length ? (
                   <div className="empty-state">
                     <Activity size={30} />
-                    <p>Lokale Aktionen erscheinen hier mit echtem Status.</p>
+                    <p>{ui("Lokale Aktionen erscheinen hier mit echtem Status.")}</p>
                   </div>
                 ) : (
                   tools
@@ -1363,10 +1362,10 @@ function App() {
             )}
             {page === "models" && (
               <div className="page">
-                <div className="eyebrow">AUF DEINEM LAPTOP</div>
+                <div className="eyebrow">{ui("AUF DEINEM LAPTOP")}</div>
                 <h1>Model Center</h1>
                 <p className="subtitle">
-                  Dieselben Ollama-Modelle wie in deiner Android-App.
+                  {ui("Dieselben Ollama-Modelle wie in deiner Android-App.")}
                 </p>
                 <div className="model-list">
                   {models.map((m) => (
@@ -1390,7 +1389,7 @@ function App() {
                         <strong>{m.name}</strong>
                         <span>
                           {(m.size / 1024 ** 3).toFixed(1)} GiB ·{" "}
-                          {m.details?.quantization_level || "lokales Modell"}
+                          {m.details?.quantization_level || ui("lokales Modell")}
                         </span>
                       </div>
                       {model === m.name ? (
@@ -1403,15 +1402,14 @@ function App() {
                 </div>
                 {modelInfo && (
                   <div className="card">
-                    <h3>Gemeldete Fähigkeiten</h3>
+                    <h3>{ui("Gemeldete Fähigkeiten")}</h3>
                     <div className="tags">
                       {modelInfo.capabilities?.map((c: string) => (
                         <span key={c}>{c}</span>
                       ))}
                     </div>
                     <p className="muted small">
-                      Metadaten des Providers. Die Qualität einzelner Aufgaben
-                      hängt vom Modell und Kontext ab.
+                      {ui("Metadaten des Providers. Die Qualität einzelner Aufgaben hängt vom Modell und Kontext ab.")}
                     </p>
                   </div>
                 )}
@@ -1419,17 +1417,17 @@ function App() {
             )}
             {page === "settings" && (
               <div className="page">
-                <div className="eyebrow">SO, WIE DU ARBEITEST</div>
-                <h1>Einstellungen</h1>
+                <div className="eyebrow">{ui("SO, WIE DU ARBEITEST")}</div>
+                <h1>{ui("Einstellungen")}</h1>
                 <ChatPreferencesCard key={prefs?.backendUrl} invoke={api} onCapacity={updateContextCapacity} />
                 <VoicePreferences invoke={api} />
                 <MediaSettings />
                 <div className="card">
-                  <h3>Darstellung</h3>
+                  <h3>{ui("Darstellung")}</h3>
                   <div className="settings-row">
                     <div>
-                      <strong>Farbschema</strong>
-                      <span>Dein Workspace, dein Stil.</span>
+                      <strong>{ui("Farbschema")}</strong>
+                      <span>{ui("Dein Workspace, dein Stil.")}</span>
                     </div>
                     <div className="segmented">
                       {[
@@ -1448,7 +1446,7 @@ function App() {
                     </div>
                   </div>
                   <div className="settings-row">
-                    <label htmlFor="accent">Akzentfarbe</label>
+                    <label htmlFor="accent">{ui("Akzentfarbe")}</label>
                     <input
                       id="accent"
                       type="color"
@@ -1459,7 +1457,7 @@ function App() {
                     />
                   </div>
                   <div className="settings-row">
-                    <label htmlFor="shell">Standardshell</label>
+                    <label htmlFor="shell">{ui("Standardshell")}</label>
                     <select
                       id="shell"
                       value={prefs?.shell}
@@ -1470,18 +1468,16 @@ function App() {
                       <option value="powershell">Windows PowerShell</option>
                       <option value="cmd">CMD</option>
                       <option value="pwsh">
-                        PowerShell 7 (falls installiert)
+                        {ui("PowerShell 7 (falls installiert)")}
                       </option>
                     </select>
                   </div>
                 </div>
                 <PhoneConnectPanel invoke={api}/>
                 <div className="card">
-                  <h3>Gemeinsames Backend</h3>
+                  <h3>{ui("Gemeinsames Backend")}</h3>
                   <p className="muted">
-                    Vorhandene lokale Zugangsdaten werden im
-                    Windows-Geheimnisspeicher geschützt. Sie gelangen nicht in
-                    den Chat.
+                    {ui("Vorhandene lokale Zugangsdaten werden im Windows-Geheimnisspeicher geschützt. Sie gelangen nicht in den Chat.")}
                   </p>
                   <div className="connection-status">
                     <span
@@ -1490,8 +1486,8 @@ function App() {
                       }
                     />
                     {isBackendOnline
-                      ? "Verbunden · ADIS KI " + health.version
-                      : health?.error || "Noch nicht verbunden"}
+                      ? ui("Verbunden · ADIS KI ") + health.version
+                      : health?.error || ui("Noch nicht verbunden")}
                   </div>
                   <div className="button-row">
                     {!configured && <button
@@ -1504,33 +1500,33 @@ function App() {
                       }
                     >
                       <FolderOpen size={14} />
-                      Backend-Projekt auswählen
+                      {ui("Backend-Projekt auswählen")}
                     </button>}
                     {localBackend && <button
                       className="outline"
                       onClick={() => safe(() => api("backend.start"))}
                     >
                       <Play size={14} />
-                      Backend starten
+                      {ui("Backend starten")}
                     </button>}
                     <button className="outline" onClick={() => safe(refresh)}>
                       <RefreshCw size={14} />
-                      Prüfen
+                      {ui("Prüfen")}
                     </button>
                   </div>
                   {isBackendOnline && localBackend && <BackendPairing invoke={api} />}
-                  {configured && <p className="muted">Verbindung geschützt · automatische Wiederverbindung aktiv</p>}
+                  {configured && <p className="muted">{ui("Verbindung geschützt · automatische Wiederverbindung aktiv")}</p>}
                   {!configured && <details>
-                    <summary>Verbindung manuell einrichten</summary>
+                    <summary>{ui("Verbindung manuell einrichten")}</summary>
                     <label>
-                      HTTPS-Adresse
+                      {ui("HTTPS-Adresse")}
                       <input
                         value={backendUrl}
                         onChange={(e) => setBackendUrl(e.target.value)}
                       />
                     </label>
                     <label>
-                      Zugriffstoken
+                      {ui("Zugriffstoken")}
                       <input
                         type="password"
                         autoComplete="off"
@@ -1539,7 +1535,7 @@ function App() {
                       />
                     </label>
                     <label>
-                      Zertifikat-Fingerabdruck
+                      {ui("Zertifikat-Fingerabdruck")}
                       <input
                         value={pin}
                         onChange={(e) => setPin(e.target.value)}
@@ -1559,15 +1555,15 @@ function App() {
                         })
                       }
                     >
-                      Sicher verbinden
+                      {ui("Sicher verbinden")}
                     </button>
                   </details>}
                 </div>
                 {project && (
                   <div className="card">
-                    <h3>Projekt · {project.name}</h3>
+                    <h3>{ui("Projekt ·")} {project.name}</h3>
                     <label>
-                      Projektprompt
+                      {ui("Projektprompt")}
                       <textarea
                         value={project.prompt || ""}
                         onChange={(e) =>
@@ -1583,39 +1579,37 @@ function App() {
                             id: project.id,
                             prompt: project.prompt || "",
                           });
-                          setNotice("Projektprompt gespeichert");
+                          setNotice(ui("Projektprompt gespeichert"));
                         })
                       }
                     >
-                      Speichern
+                      {ui("Speichern")}
                     </button>
                     <div className="settings-row">
                       <div>
-                        <strong>Agentenlauf</strong>
+                        <strong>{ui("Agentenlauf")}</strong>
                         <span>
-                          Ohne festes Schrittlimit. Mit STOPP kannst du
-                          jederzeit abbrechen.
+                          {ui("Ohne festes Schrittlimit. Mit STOPP kannst du jederzeit abbrechen.")}
                         </span>
                       </div>
-                      <span className="status-pill">Fortlaufend</span>
+                      <span className="status-pill">{ui("Fortlaufend")}</span>
                     </div>
                   </div>
                 )}
                 <div className="card">
-                  <h3>KI &amp; Lernen</h3>
+                  <h3>{ui("KI & Lernen")}</h3>
                   <div className="settings-row">
                     <div className="training-copy">
-                      <strong>Modell für alle verbessern</strong>
+                      <strong>{ui("Modell für alle verbessern")}</strong>
                       <span>
-                        Freigegebene Textdialoge als lokale Trainingsbeiträge
-                        sammeln.
+                        {ui("Freigegebene Textdialoge als lokale Trainingsbeiträge sammeln.")}
                       </span>
                     </div>
                     <button
                       className={`toggle-switch ${training?.enabled ? "on" : ""}`}
                       role="switch"
                       aria-checked={!!training?.enabled}
-                      aria-label="Modell für alle verbessern"
+                      aria-label={ui("Modell für alle verbessern")}
                       disabled={trainingBusy || !training || !isOnline}
                       onClick={() =>
                         safe(async () => {
@@ -1637,23 +1631,23 @@ function App() {
                   </div>
                   <p className="muted small training-explanation">
                     {!training
-                      ? "Der Trainingsstatus wird vom gemeinsamen Backend geladen."
+                      ? ui("Der Trainingsstatus wird vom gemeinsamen Backend geladen.")
                       : training.trainerConfigured
-                        ? "Ein Trainingsdienst ist verbunden. Sein Status wird vom Backend verwaltet."
-                        : "Aktuell werden die Beiträge auf deinem Laptop gesammelt. Es ist noch kein Trainingsdienst verbunden; die Modellgewichte werden dadurch nicht automatisch verändert."}
+                        ? ui("Ein Trainingsdienst ist verbunden. Sein Status wird vom Backend verwaltet.")
+                        : ui("Aktuell werden die Beiträge auf deinem Laptop gesammelt. Es ist noch kein Trainingsdienst verbunden; die Modellgewichte werden dadurch nicht automatisch verändert.")}
                   </p>
                   {training && (
                     <div className="training-meta">
                       <span>
-                        {Number(training.samples || 0).toLocaleString("de-DE")}{" "}
-                        Beiträge
+                        {Number(training.samples || 0).toLocaleString(deviceLanguage)}{" "}
+                        {ui("Beiträge")}
                       </span>
-                      <span>{training.location || "Dein privater Laptop"}</span>
+                      <span>{training.location || ui("Dein privater Laptop")}</span>
                     </div>
                   )}
                 </div>
                 <div className="card">
-                  <h3>Gefundene Toolchains</h3>
+                  <h3>{ui("Gefundene Toolchains")}</h3>
                   <div className="toolchain-grid">
                     {doctor?.tools?.map((t: any) => (
                       <div key={t.name} title={t.path}>
@@ -1665,21 +1659,21 @@ function App() {
                           }
                         />
                         {t.name}
-                        <small>{t.available ? "gefunden" : "fehlt"}</small>
+                        <small>{t.available ? ui("gefunden") : ui("fehlt")}</small>
                       </div>
                     ))}
                   </div>
                 </div>
                 <div className="card">
-                  <h3>Gemeinsames Memory</h3>
+                  <h3>{ui("Gemeinsames Memory")}</h3>
                   <p className="muted small">
-                    Vom bestehenden Backend gespeicherte Erinnerungen.
+                    {ui("Vom bestehenden Backend gespeicherte Erinnerungen.")}
                   </p>
                   {memory.map((m: any) => (
                     <p key={m.id}>{m.text}</p>
                   ))}
                   {!memory.length && (
-                    <p className="muted">Keine gespeicherten Erinnerungen.</p>
+                    <p className="muted">{ui("Keine gespeicherten Erinnerungen.")}</p>
                   )}
                 </div>
               </div>
@@ -1688,7 +1682,7 @@ function App() {
               <div className="page">
                 <div className="page-heading">
                   <div>
-                    <div className="eyebrow">ERWEITERE DEINEN WORKSPACE</div>
+                    <div className="eyebrow">{ui("ERWEITERE DEINEN WORKSPACE")}</div>
                     <h1>Plugin Center</h1>
                   </div>
                 </div>
@@ -1729,7 +1723,7 @@ function App() {
                         })
                       }
                     >
-                      {p.enabled ? "Deaktivieren" : "Aktivieren"}
+                      {p.enabled ? ui("Deaktivieren") : ui("Aktivieren")}
                     </button>
                   </div>
                 ))}
@@ -1737,19 +1731,17 @@ function App() {
             )}
             {page === "mcp" && (
               <div className="page">
-                <div className="eyebrow">VERBUNDENE WERKZEUGE</div>
-                <h1>MCP-Server</h1>
+                <div className="eyebrow">{ui("VERBUNDENE WERKZEUGE")}</div>
+                <h1>{ui("MCP-Server")}</h1>
                 <p className="subtitle">
-                  Werkzeuge verbinden. Konfiguration importieren oder lokale
-                  Integrationen finden.
+                  {ui("Werkzeuge verbinden. Konfiguration importieren oder lokale Integrationen finden.")}
                 </p>
                 <div className="card mcp-discovery">
                   <div className="page-heading">
                     <div>
-                      <h3>Lokale Integrationen entdecken</h3>
+                      <h3>{ui("Lokale Integrationen entdecken")}</h3>
                       <p className="muted small">
-                        Sucht gezielt nach bekannten MCP-Konfigurationen und
-                        installierten Studio-Brücken.
+                        {ui("Sucht gezielt nach bekannten MCP-Konfigurationen und installierten Studio-Brücken.")}
                       </p>
                     </div>
                     <button
@@ -1766,7 +1758,7 @@ function App() {
                             setMcpCandidates(candidates);
                             if (!candidates.length)
                               setNotice(
-                                "Keine lokale MCP-Konfiguration gefunden. Du kannst JSON importieren.",
+                                ui("Keine lokale MCP-Konfiguration gefunden. Du kannst JSON importieren."),
                               );
                           } finally {
                             setMcpSearching(false);
@@ -1779,7 +1771,7 @@ function App() {
                       ) : (
                         <Search size={14} />
                       )}
-                      {mcpSearching ? "Sucht …" : "Integrationen suchen"}
+                      {mcpSearching ? ui("Sucht …") : ui("Integrationen suchen")}
                     </button>
                   </div>
                   {mcpCandidates.length > 0 && (
@@ -1793,7 +1785,7 @@ function App() {
                               <strong>
                                 {candidate.name ||
                                   config.name ||
-                                  "MCP-Integration"}
+                                  ui("MCP-Integration")}
                               </strong>
                               <small>
                                 {candidate.origin ||
@@ -1822,7 +1814,7 @@ function App() {
                                 })
                               }
                             >
-                              Übernehmen
+                              {ui("Übernehmen")}
                             </button>
                           </div>
                         );
@@ -1831,17 +1823,15 @@ function App() {
                   )}
                 </div>
                 <div className="card">
-                  <h3>MCP-JSON importieren</h3>
+                  <h3>{ui("MCP-JSON importieren")}</h3>
                   <p className="muted small">
-                    Füge eine MCP-Konfiguration mit <code>mcpServers</code> oder
-                    einen einzelnen Server ein. Programme werden mit dem
-                    gewählten Zugriffsmodus gestartet.
+                    {ui("Füge eine MCP-Konfiguration mit")} <code>mcpServers</code> {ui("oder einen einzelnen Server ein. Programme werden mit dem gewählten Zugriffsmodus gestartet.")}
                   </p>
                   <label>
-                    JSON-Konfiguration
+                    {ui("JSON-Konfiguration")}
                     <textarea
                       className="mcp-json"
-                      aria-label="MCP-JSON-Konfiguration"
+                      aria-label={ui("MCP-JSON-Konfiguration")}
                       value={mcpJson}
                       onChange={(e) => setMcpJson(e.target.value)}
                       placeholder={
@@ -1857,21 +1847,21 @@ function App() {
                         await api("mcp.import", { json: mcpJson });
                         setMcpJson("");
                         await refresh();
-                        setNotice("MCP-Konfiguration importiert");
+                        setNotice(ui("MCP-Konfiguration importiert"));
                       })
                     }
                   >
-                    <Download size={14} /> Konfiguration importieren
+                    <Download size={14} /> {ui("Konfiguration importieren")}
                   </button>
                 </div>
                 <div className="card">
-                  <h3>Server hinzufügen</h3>
+                  <h3>{ui("Server hinzufügen")}</h3>
                   <label>
-                    Name
+                    {ui("Name")}
                     <input
                       value={mcpName}
                       onChange={(e) => setMcpName(e.target.value)}
-                      placeholder="Mein lokaler Server"
+                      placeholder={ui("Mein lokaler Server")}
                     />
                   </label>
                   <div className="two-fields">
@@ -1881,12 +1871,12 @@ function App() {
                         value={mcpTransport}
                         onChange={(e) => setMcpTransport(e.target.value)}
                       >
-                        <option value="stdio">stdio · lokal</option>
+                        <option value="stdio">{ui("stdio · lokal")}</option>
                         <option value="http">Streamable HTTP</option>
                       </select>
                     </label>
                     <label>
-                      {mcpTransport === "stdio" ? "Programm" : "HTTPS-Adresse"}
+                      {mcpTransport === "stdio" ? ui("Programm") : ui("HTTPS-Adresse")}
                       <input
                         value={mcpCommand}
                         onChange={(e) => setMcpCommand(e.target.value)}
@@ -1900,7 +1890,7 @@ function App() {
                   </div>
                   {mcpTransport === "stdio" && (
                     <label>
-                      Argumente als JSON-Array
+                      {ui("Argumente als JSON-Array")}
                       <input
                         value={mcpArgs}
                         onChange={(e) => setMcpArgs(e.target.value)}
@@ -1929,7 +1919,7 @@ function App() {
                     }
                   >
                     <Plus size={15} />
-                    Server speichern
+                    {ui("Server speichern")}
                   </button>
                 </div>
                 {prefs?.mcp.map((c) => (
@@ -1940,7 +1930,7 @@ function App() {
                         {c.name}
                         {connectedMcp.includes(c.id) && (
                           <span className="mcp-connected">
-                            <Check size={11} /> Verbunden
+                            <Check size={11} /> {ui("Verbunden")}
                           </span>
                         )}
                       </h3>
@@ -1959,7 +1949,7 @@ function App() {
                             })
                           }
                         >
-                          Verbinden
+                          {ui("Verbinden")}
                         </button>
                         <button
                           onClick={() =>
@@ -1972,7 +1962,7 @@ function App() {
                             })
                           }
                         >
-                          Trennen
+                          {ui("Trennen")}
                         </button>
                       </div>
                     </div>
@@ -2007,7 +1997,7 @@ function App() {
                               {t.name}
                               <button
                                 disabled={!c.allowedTools.includes(t.name)}
-                                title="Tool aufrufen"
+                                title={ui("Tool aufrufen")}
                                 onClick={() =>
                                   safe(async () =>
                                     setOutput(
@@ -2026,7 +2016,7 @@ function App() {
                           ))}
                         </div>
                         <label>
-                          Tool-Argumente (JSON)
+                          {ui("Tool-Argumente (JSON)")}
                           <textarea
                             value={mcpCall}
                             onChange={(e) => setMcpCall(e.target.value)}
@@ -2077,25 +2067,23 @@ function App() {
             )}
             {page === "computer" && (
               <div className="page">
-                <div className="eyebrow">SICHTBAR. KONTROLLIERT. LOKAL.</div>
+                <div className="eyebrow">{ui("SICHTBAR. KONTROLLIERT. LOKAL.")}</div>
                 <h1>Computer Use</h1>
                 <p className="subtitle">
-                  Du wählst das Fenster. Jede Eingabe bleibt unter deiner
-                  Kontrolle.
+                  {ui("Du wählst das Fenster. Jede Eingabe bleibt unter deiner Kontrolle.")}
                 </p>
                 {!prefs?.computerEnabled ? (
                   <div className="empty-state">
                     <Monitor size={36} />
-                    <h3>Dein Desktop bleibt privat.</h3>
+                    <h3>{ui("Dein Desktop bleibt privat.")}</h3>
                     <p>
-                      Aktiviere das Computer-Use-Plugin, um eine Sitzung
-                      freizugeben.
+                      {ui("Aktiviere das Computer-Use-Plugin, um eine Sitzung freizugeben.")}
                     </p>
                     <button
                       className="primary"
                       onClick={() => setPage("plugins")}
                     >
-                      Zum Plugin Center
+                      {ui("Zum Plugin Center")}
                     </button>
                   </div>
                 ) : (
@@ -2110,7 +2098,7 @@ function App() {
                         }
                       >
                         <Monitor size={15} />
-                        Fenster auswählen
+                        {ui("Fenster auswählen")}
                       </button>
                       {computer && (
                         <>
@@ -2119,7 +2107,7 @@ function App() {
                             onClick={() => safe(() => api("computer.capture"))}
                           >
                             <RefreshCw size={15} />
-                            Aktuell beobachten
+                            {ui("Aktuell beobachten")}
                           </button>
                           <button
                             className="danger"
@@ -2130,7 +2118,7 @@ function App() {
                               })
                             }
                           >
-                            STOPP
+                            {ui("STOPP")}
                           </button>
                         </>
                       )}
@@ -2157,8 +2145,8 @@ function App() {
                       <div className="screen-preview">
                         <div>
                           <span className="live-dot" />
-                          Freigegebene Sitzung · Aufnahme auf Anfrage
-                          <span>Ctrl Alt Shift X · STOPP</span>
+                          {ui("Freigegebene Sitzung · Aufnahme auf Anfrage")}
+                          <span>{ui("Ctrl Alt Shift X · STOPP")}</span>
                         </div>
                         {screenshot && <img src={screenshot} />}
                         <div className="button-row">
@@ -2175,16 +2163,13 @@ function App() {
                               )
                             }
                           >
-                            UI-Struktur prüfen
+                            {ui("UI-Struktur prüfen")}
                           </button>
                         </div>
                       </div>
                     )}
                     <p className="muted small">
-                      Keine automatische Aufnahme im Hintergrund. Sichere
-                      Desktops, UAC, Passwortfelder und erhöhte Anwendungen
-                      werden nicht umgangen. Das Modell sieht nur ausdrücklich
-                      angeforderte Bilder.
+                      {ui("Keine automatische Aufnahme im Hintergrund. Sichere Desktops, UAC, Passwortfelder und erhöhte Anwendungen werden nicht umgangen. Das Modell sieht nur ausdrücklich angeforderte Bilder.")}
                     </p>
                   </>
                 )}
@@ -2204,7 +2189,7 @@ function App() {
                     onClick={() => setTab("files")}
                   >
                     <FileCode2 size={14} />
-                    Dateien
+                    {ui("Dateien")}
                   </button>
                   <button
                     className={tab === "git" ? "active" : ""}
@@ -2214,10 +2199,10 @@ function App() {
                     }}
                   >
                     <GitBranch size={14} />
-                    Änderungen
+                    {ui("Änderungen")}
                   </button>
                   <button
-                    title="Aktualisieren"
+                    title={ui("Aktualisieren")}
                     onClick={() =>
                       safe(() =>
                         tab === "files" ? loadDir(dir) : refreshGit(),
@@ -2231,15 +2216,15 @@ function App() {
                   <div className="empty-state compact">
                     <FolderOpen size={24} />
                     <p>
-                      Öffne ein Projekt,
+                      {ui("Öffne ein Projekt,")}
                       <br />
-                      um Dateien zu sehen.
+                      {ui("um Dateien zu sehen.")}
                     </p>
                   </div>
                 ) : tab === "git" ? (
                   <div className="git-pane">
-                    <div className="pane-label">GIT-STATUS</div>
-                    <pre>{git || "Noch nicht geprüft."}</pre>
+                    <div className="pane-label">{ui("GIT-STATUS")}</div>
+                    <pre>{git || ui("Noch nicht geprüft.")}</pre>
                     <div className="button-row">
                       <button
                         className="outline"
@@ -2256,12 +2241,12 @@ function App() {
                           })
                         }
                       >
-                        Stagen
+                        {ui("Stagen")}
                       </button>
                       <button
                         className="outline"
                         onClick={() => {
-                          askText("Commit-Nachricht", (message) =>
+                          askText(ui("Commit-Nachricht"), (message) =>
                             safe(async () => {
                               setOutput(
                                 await api("tool.run", {
@@ -2279,7 +2264,7 @@ function App() {
                     </div>
                     <div className="pane-label">DIFF</div>
                     <pre className="diff">
-                      {diff || "Keine ungestagten Textänderungen."}
+                      {diff || ui("Keine ungestagten Textänderungen.")}
                     </pre>
                   </div>
                 ) : (
@@ -2287,8 +2272,8 @@ function App() {
                     <div className="file-search">
                       <Search size={13} />
                       <input
-                        aria-label="Projekt durchsuchen"
-                        placeholder="Dateiinhalt durchsuchen …"
+                        aria-label={ui("Projekt durchsuchen")}
+                        placeholder={ui("Dateiinhalt durchsuchen …")}
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
                         onKeyDown={(e) => {
@@ -2345,14 +2330,14 @@ function App() {
                               }
                             >
                               <ArrowLeft size={12} />
-                              Zurück
+                              {ui("Zurück")}
                             </button>
                           )}
                           <button
-                            title="Neue Datei"
+                            title={ui("Neue Datei")}
                             onClick={() => {
                               askText(
-                                "Relativer Dateipfad im Projekt",
+                                ui("Relativer Dateipfad im Projekt"),
                                 (filename) => {
                                   setFile({
                                     path: filename,
@@ -2412,7 +2397,7 @@ function App() {
                           <span>{file.path}</span>
                           {edited !== file.content && <i />}
                           <button
-                            title="Datei speichern"
+                            title={ui("Datei speichern")}
                             disabled={file.truncated || file.offset !== 0}
                             onClick={() =>
                               safe(async () => {
@@ -2436,7 +2421,7 @@ function App() {
                         <React.Suspense
                           fallback={
                             <div className="empty-state compact">
-                              Editor wird geladen …
+                              {ui("Editor wird geladen …")}
                             </div>
                           }
                         >
@@ -2456,7 +2441,7 @@ function App() {
                                 safe(() => read(file.path, file.nextOffset))
                               }
                             >
-                              Nächster Abschnitt →
+                              {ui("Nächster Abschnitt →")}
                             </button>
                           )}
                         </div>
@@ -2495,10 +2480,10 @@ function App() {
                   >
                     <button onClick={() => setActiveTerminal(t.id)}>
                       {t.shell}
-                      <small>Manuell</small>
+                      <small>{ui("Manuell")}</small>
                     </button>
                     <button
-                      title="Terminal schließen"
+                      title={ui("Terminal schließen")}
                       onClick={() =>
                         safe(async () => {
                           await api("terminal.close", { id: t.id });
@@ -2518,13 +2503,13 @@ function App() {
                   </div>
                 ))}
                 <button
-                  title="PowerShell öffnen"
+                  title={ui("PowerShell öffnen")}
                   onClick={() => safe(() => startTerminal("powershell"))}
                 >
                   <Plus size={14} />
                 </button>
                 <button
-                  title="CMD öffnen"
+                  title={ui("CMD öffnen")}
                   onClick={() => safe(() => startTerminal("cmd"))}
                 >
                   CMD
@@ -2557,20 +2542,20 @@ function App() {
         <footer className="statusbar">
           <span>
             <GitBranch size={12} />
-            {project ? "Workspace freigegeben" : "Kein Workspace"}
+            {project ? ui("Workspace freigegeben") : ui("Kein Workspace")}
             <i />
-            Rust Runner · lokal
+            {ui("Rust Runner · lokal")}
           </span>
           <span>
             {busy ? (
               <>
                 <LoaderCircle size={12} className="spin" />
-                Auftrag läuft
+                {ui("Auftrag läuft")}
               </>
             ) : (
               <>
                 <Check size={12} />
-                Bereit
+                {ui("Bereit")}
               </>
             )}
             <span className="version">{appVersion}</span>
@@ -2603,7 +2588,7 @@ function App() {
           >
             <h2>{textDialog.title}</h2>
             <label>
-              Eingabe
+              {ui("Eingabe")}
               <input
                 autoFocus
                 value={textDialog.value}
@@ -2621,14 +2606,14 @@ function App() {
                 className="outline"
                 onClick={() => setTextDialog(undefined)}
               >
-                Abbrechen
+                {ui("Abbrechen")}
               </button>
               <button
                 type="submit"
                 className="primary"
                 disabled={!textDialog.value.trim()}
               >
-                Übernehmen
+                {ui("Übernehmen")}
               </button>
             </div>
           </form>
@@ -2640,16 +2625,15 @@ function App() {
             className="approval modal"
             role="dialog"
             aria-modal="true"
-            aria-label="Aktion freigeben"
+            aria-label={ui("Aktion freigeben")}
           >
             <div className="modal-symbol">
               <Shield size={24} />
             </div>
-            <div className="eyebrow">DU ENTSCHEIDEST</div>
+            <div className="eyebrow">{ui("DU ENTSCHEIDEST")}</div>
             <h2>{approvals[0].title}</h2>
             <p>
-              Diese Aktion arbeitet direkt auf deinem PC. Prüfe Ziel und Inhalt
-              vor der Ausführung.
+              {ui("Diese Aktion arbeitet direkt auf deinem PC. Prüfe Ziel und Inhalt vor der Ausführung.")}
             </p>
             <pre>
               {JSON.stringify(
@@ -2684,7 +2668,7 @@ function App() {
                   )
                 }
               >
-                Ablehnen
+                {ui("Ablehnen")}
               </button>
               <button
                 className="primary"
@@ -2698,7 +2682,7 @@ function App() {
                 }
               >
                 <Check size={16} />
-                Einmal ausführen
+                {ui("Einmal ausführen")}
               </button>
             </div>
           </section>
@@ -2708,7 +2692,7 @@ function App() {
         <div className="modal-backdrop">
           <section className="modal output" role="dialog">
             <div className="page-heading">
-              <h2>Reales Ergebnis</h2>
+              <h2>{ui("Reales Ergebnis")}</h2>
               <button onClick={() => setOutput(undefined)}>
                 <X size={18} />
               </button>

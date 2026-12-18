@@ -47,7 +47,7 @@ class PhoneMonitorService : Service() {
         }
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Phone Connect", NotificationManager.IMPORTANCE_LOW))
-        startForeground(NOTIFICATION, notification("Desktop-Verbindung im Hintergrund aktiv"))
+        startForeground(NOTIFICATION, notification(ui("Desktop-Verbindung im Hintergrund aktiv")))
         monitor?.cancel()
         monitor = scope.launch {
             val api = Api(connection)
@@ -57,21 +57,21 @@ class PhoneMonitorService : Service() {
                     val status = try {
                         val jobs = withTimeout(9500) { api.json("/phone-connect/links/$id/chats") as JSONArray }.objects()
                         val active = jobs.firstOrNull { it.optBoolean("running") }
-                        if (active != null) "Aktiver Auftrag · " + active.optString("project", "Desktop")
-                        else "Desktop-Verbindung im Hintergrund aktiv"
+                        if (active != null) ui("Aktiver Auftrag · ") + active.optString("project", "Desktop")
+                        else ui("Desktop-Verbindung im Hintergrund aktiv")
                     } catch (_: TimeoutCancellationException) {
-                        "Verbindung zum Laptop wird wiederhergestellt"
+                        ui("Verbindung zum Laptop wird wiederhergestellt")
                     } catch (e: ApiFailure) {
                         if (e.status == 401 || e.status == 403 || e.status == 404) {
                             link.clear()
                             stopSelf(startId)
                             return@launch
                         }
-                        "Verbindung zum Laptop wird wiederhergestellt"
+                        ui("Verbindung zum Laptop wird wiederhergestellt")
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        "Verbindung zum Laptop wird wiederhergestellt"
+                        ui("Verbindung zum Laptop wird wiederhergestellt")
                     }
                     if (lastStatus != status) {
                         notifications.notify(NOTIFICATION, notification(status))
@@ -91,9 +91,9 @@ class PhoneMonitorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, NOTIFICATION + 1, Intent(this, PhoneMonitorService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_adis).setContentTitle("ADIS KI wurde gekoppelt").setContentText(status)
+            .setSmallIcon(R.drawable.ic_adis).setContentTitle(ui("ADIS KI wurde gekoppelt")).setContentText(status)
             .setContentIntent(open).setOnlyAlertOnce(true).setOngoing(true).setVisibility(Notification.VISIBILITY_PRIVATE)
-            .addAction(Notification.Action.Builder(null, "Hintergrund stoppen", stop).build()).build()
+            .addAction(Notification.Action.Builder(null, ui("Hintergrund stoppen"), stop).build()).build()
     }
 
     override fun onDestroy() { scope.cancel(); super.onDestroy() }

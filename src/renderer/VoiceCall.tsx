@@ -1,3 +1,4 @@
+import { ui } from "./uiLanguage";
 import React, { useEffect, useRef, useState } from "react";
 import { Mic, MicOff, PhoneOff, X } from "lucide-react";
 import { speechChunks } from "../shared/speechText";
@@ -25,14 +26,14 @@ export function VoiceCall({ invoke, send, close }: { invoke: (method: string, ar
     for (let index = 0; index < parts.length; index++) {
     if (!alive.current || token !== generation.current || (ending.current && !goodbye)) return;
     const clip = await next;
-    if (!clip || "error" in clip) throw clip && "error" in clip ? clip.error : new Error("Sprachausgabe fehlt");
+    if (!clip || "error" in clip) throw clip && "error" in clip ? clip.error : new Error(ui("Sprachausgabe fehlt"));
     if (!alive.current || token !== generation.current || (ending.current && !goodbye)) return;
     clearAudio();
     const bytes = Uint8Array.from(atob(clip.value.wave), c => c.charCodeAt(0));
     url.current = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
     const player = new Audio(url.current); audio.current = player;
     next = parts[index+1] && fetch(parts[index+1]);
-    await new Promise<void>((resolve, reject) => { cancelAudio.current = resolve; player.onended = () => resolve(); player.onerror = () => reject(new Error("Sprachausgabe kann nicht abgespielt werden")); void player.play().catch(reject); });
+    await new Promise<void>((resolve, reject) => { cancelAudio.current = resolve; player.onended = () => resolve(); player.onerror = () => reject(new Error(ui("Sprachausgabe kann nicht abgespielt werden"))); void player.play().catch(reject); });
     }
   };
   const resume = async (token = generation.current) => { if (!alive.current || ending.current || token !== generation.current) return; await voice("voice.resume"); if (alive.current && !ending.current && token === generation.current) setPhase("listening"); };
@@ -43,8 +44,8 @@ export function VoiceCall({ invoke, send, close }: { invoke: (method: string, ar
     void (async () => {
       const status = await voice("voice.status");
       if (!current()) return;
-      if (!status.recognition.ready) throw new Error(status.recognition.message || "Deutsche Windows-Spracherkennung fehlt");
-      if (!status.synthesis.ready) throw new Error("Lokale Piper-Stimme am Backend ist nicht bereit");
+      if (!status.recognition.ready) throw new Error(status.recognition.message || ui("Deutsche Windows-Spracherkennung fehlt"));
+      if (!status.synthesis.ready) throw new Error(ui("Lokale Piper-Stimme am Backend ist nicht bereit"));
       if (current()) { await voice("voice.open"); if (current()) setPhase("listening"); }
     })().catch(e => { if (current()) { setError(e.message); setPhase("paused"); } });
     acceptUtterance.current = (text: string) => {
@@ -55,7 +56,7 @@ export function VoiceCall({ invoke, send, close }: { invoke: (method: string, ar
         if (!current()) return;
         const reply = await sendRef.current(text);
         if (!current()) return;
-        if (!reply.trim()) throw new Error("Keine abgeschlossene Sprachantwort erhalten");
+        if (!reply.trim()) throw new Error(ui("Keine abgeschlossene Sprachantwort erhalten"));
         speaking.current = true; setPhase("speaking"); await speak(reply, false, token); speaking.current = false;
         await resume(token);
       })().catch(e => { if (current()) { setError(e.message); setPhase("paused"); } }).finally(() => { if (generation.current === token) processing.current = false; });
@@ -65,7 +66,7 @@ export function VoiceCall({ invoke, send, close }: { invoke: (method: string, ar
       if (event.kind === "error") { setError(event.message); setPhase("paused"); return; }
       if (event.kind !== "text" || !event.text?.trim() || processing.current) return;
       if (typeof event.confidence === "number" && event.confidence < 0.55) {
-        setDraft(event.text); setHeard(event.text); setPhase("paused"); setError("Nicht sicher verstanden. Prüfe den Text oder sprich noch einmal.");
+        setDraft(event.text); setHeard(event.text); setPhase("paused"); setError(ui("Nicht sicher verstanden. Prüfe den Text oder sprich noch einmal."));
         void voice("voice.pause").catch(() => {}); return;
       }
       acceptUtterance.current(event.text);
@@ -76,19 +77,19 @@ export function VoiceCall({ invoke, send, close }: { invoke: (method: string, ar
     if (ending.current) return; ending.current = true; const token = ++generation.current; setPhase("ending");
     clearAudio(); await voice("voice.close").catch(() => {});
     if (processing.current && !speaking.current) await invoke("agent.stop").catch(() => {});
-    try { await Promise.race([speak("Tschüss! Bis bald.", true, token), new Promise(resolve => setTimeout(resolve, 2500))]); } catch { /* Closing always remains available. */ }
+    try { await Promise.race([speak(ui("Tschüss! Bis bald."), true, token), new Promise(resolve => setTimeout(resolve, 2500))]); } catch { /* Closing always remains available. */ }
     close();
   };
-  const labels: Record<Phase,string> = { starting: "Sprachmodus startet …", listening: "Ich höre dir zu", thinking: "ADIS arbeitet …", speaking: "ADIS spricht", paused: "Mikrofon pausiert", ending: "Bis bald!" };
-  return <div className="voice-backdrop" data-call-id={callId} role="dialog" aria-modal="true" aria-label="Mit ADIS KI telefonieren">
-    <div className="voice-call"><button className="voice-x" aria-label="Anruf beenden" onClick={() => void end()}><X /></button>
-      <span className="voice-eyebrow">ADIS KI · Sprachgespräch</span>
+  const labels: Record<Phase,string> = { starting: ui("Sprachmodus startet …"), listening: ui("Ich höre dir zu"), thinking: ui("ADIS arbeitet …"), speaking: ui("ADIS spricht"), paused: ui("Mikrofon pausiert"), ending: ui("Bis bald!") };
+  return <div className="voice-backdrop" data-call-id={callId} role="dialog" aria-modal="true" aria-label={ui("Mit ADIS KI telefonieren")}>
+    <div className="voice-call"><button className="voice-x" aria-label={ui("Anruf beenden")} onClick={() => void end()}><X /></button>
+      <span className="voice-eyebrow">{ui("ADIS KI · Sprachgespräch")}</span>
       <div className={`voice-orb ${phase}`} aria-label={labels[phase]}><i/><i/><i/></div>
-      <h2>{labels[phase]}</h2><p className="voice-heard">{heard || "Sprich ganz natürlich. Mikrofon und Stimme laufen lokal."}</p>
+      <h2>{labels[phase]}</h2><p className="voice-heard">{heard || ui("Sprich ganz natürlich. Mikrofon und Stimme laufen lokal.")}</p>
       {error && <p role="alert" className="voice-error">{error}</p>}
-      {draft && <div className="voice-draft"><input aria-label="Erkannten Text prüfen" value={draft} onChange={e => setDraft(e.target.value)}/><button onClick={() => acceptUtterance.current(draft)} disabled={!draft.trim()}>Nachricht senden</button></div>}
-      <div className="voice-controls"><button disabled={phase !== "listening" && phase !== "paused"} aria-label={phase === "listening" ? "Mikrofon pausieren" : "Mikrofon fortsetzen"} onClick={() => { void (phase === "listening" ? voice("voice.pause").then(() => setPhase("paused")) : resume()).catch(e => setError(e.message)); }}>{phase === "listening" ? <Mic/> : <MicOff/>}</button><button className="voice-hangup" aria-label="Auflegen" onClick={() => void end()}><PhoneOff/></button></div>
-      <small>Zum Beenden auflegen. Anschließend kannst du weiterschreiben.</small>
+      {draft && <div className="voice-draft"><input aria-label={ui("Erkannten Text prüfen")} value={draft} onChange={e => setDraft(e.target.value)}/><button onClick={() => acceptUtterance.current(draft)} disabled={!draft.trim()}>{ui("Nachricht senden")}</button></div>}
+      <div className="voice-controls"><button disabled={phase !== "listening" && phase !== "paused"} aria-label={phase === "listening" ? ui("Mikrofon pausieren") : ui("Mikrofon fortsetzen")} onClick={() => { void (phase === "listening" ? voice("voice.pause").then(() => setPhase("paused")) : resume()).catch(e => setError(e.message)); }}>{phase === "listening" ? <Mic/> : <MicOff/>}</button><button className="voice-hangup" aria-label={ui("Auflegen")} onClick={() => void end()}><PhoneOff/></button></div>
+      <small>{ui("Zum Beenden auflegen. Anschließend kannst du weiterschreiben.")}</small>
     </div>
   </div>;
 }

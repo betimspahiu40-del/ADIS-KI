@@ -7,7 +7,6 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.os.Build;
 import android.view.View;
 
 /** Draws the Android chat's animated ADIS mark without relaying out its text. */
@@ -44,7 +43,7 @@ public final class AdisOrbitView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        boolean motion = Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled();
+        boolean motion = ValueAnimator.areAnimatorsEnabled();
         float elapsed = motion ? (android.os.SystemClock.uptimeMillis() - startedAt) / 1000f : 0f;
         float unit = Math.min(getWidth(), getHeight());
         float x = getWidth() * .66f;

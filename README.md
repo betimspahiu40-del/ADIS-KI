@@ -20,10 +20,17 @@ The repository includes the Java 17 backend, client source and build tools. Mode
 
 1. Set up Java 17 and a compatible model runtime. On Windows, run `shared/SETUP-ADIS-KI.cmd` from the extracted source tree. Check `shared/config/server.example.json` before customizing server settings. Start the server with `shared/START-ADIS-KI.cmd`.
 2. Connect Desktop to your local ADIS KI project. The server and credentials are managed separately from chat settings. A disconnected client retries when the backend becomes reachable again.
-3. For a new Android installation, enable the private HTTPS connection on the backend, open Desktop settings and scan the temporary **backend** QR code on the phone. This is separate from Phone Connect, which lets a paired device follow desktop work. Keep pairing codes private.
+3. On Android, install the package that matches the phone. For hands-free setup, build a **private** APK on the PC with `shared/scripts/windows/Build-PersonalAndroid.ps1`. Add `-Remote` only if you configured your private VPN. Open it within seven days on the intended phone. The app exchanges its one-time grant over pinned HTTPS. Never share this APK. The downloads on GitHub contain no personal credentials. The standard APK can use a temporary backend QR code for its first pairing. Phone Connect is a separate way to follow Desktop work.
 4. Start a chat. Set the model, context window and custom system prompt in chat settings. Larger context windows require additional memory. A local server still needs power, a working network route and a running model.
 
 Build jobs require the corresponding isolated build tools. Android UI checks additionally require a configured test emulator. Check the command status, test report and actual downloadable files before relying on any generated app.
+
+## Connection and language
+
+- Windows keeps the connection in the user's protected app profile across normal upgrades and uninstall/reinstall. It can rediscover a local backend when the port or access token changes and the certificate still matches. Removing the profile, revoking credentials or replacing the server certificate can require a new setup.
+- Android checks the existing local vault first. On supported devices with Google Play services and [Backup enabled](https://developer.android.com/identity/block-store#same-device-uninstall-and-reinstall), it can recover a previously saved device session on the same phone after reinstalling the same signed package. This app opts out of Block Store cloud backups. Revoked or expired access stays revoked. If the phone has no saved session, use a fresh personal APK or a valid backend pairing code.
+- Desktop, Android, Linux and web retry after interruptions. Power, network reachability and a running backend are still required. A failed connection never disables certificate checks.
+- The interface follows the device locale. Missing labels fall back to English. Some translations are automated. Tool output and existing messages keep their original language. The backend passes the requested language to the model for each turn.
 
 ## Build and test
 
@@ -37,7 +44,7 @@ Run commands in the directory in the first column. Use the Gradle wrapper for An
 | `clients/flutter` | `flutter pub get`, `flutter analyze`, `flutter test`, then `flutter build web --release --no-web-resources-cdn` or `flutter build linux --release` on Linux |
 | `shared/admin-controll` | Install .NET 10 and Go, then run `dotnet publish -c Release -r win-x64` on Windows. The embedded sandbox SSH package is optional. |
 
-The Windows desktop build also needs Rust and the Windows native build toolchain. The Android release task produces a package that must be signed with your own trusted key. The Apple workflows need macOS and separate signing credentials. See [Codemagic](docs/CODEMAGIC.md) for details.
+The Windows desktop build also needs Rust and the Windows native build toolchain. The Android release task produces a package that must be signed with your own trusted key. Add `-PadisPhoneUpdate=true` to `:app:assembleRelease` for the legacy phone application ID. Keep the existing signing identity for updates. The Apple workflows need macOS and separate signing credentials. See [Codemagic](docs/CODEMAGIC.md) for details.
 
 ## Release archive
 

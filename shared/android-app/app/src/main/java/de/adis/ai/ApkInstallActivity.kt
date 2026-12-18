@@ -20,7 +20,7 @@ object ApkInstaller {
     suspend fun prepare(context:Context,name:String):File=withContext(Dispatchers.IO) {
         require(name.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,119}"))&&!name.contains("..")&&name.endsWith(".apk",true))
         val api=Api(Vault(context).load());val directory=File(context.cacheDir,"apks").apply{mkdirs()};val output=File(directory,name)
-        try{output.outputStream().use{api.download("/files/$name",it)};check(context.packageManager.getPackageArchiveInfo(output.absolutePath,0)!=null){"Datei ist kein gültiges APK"};output}
+        try{output.outputStream().use{api.download("/files/$name",it)};check(context.packageManager.getPackageArchiveInfo(output.absolutePath,0)!=null){ui("Datei ist kein gültiges APK")};output}
         catch(e:Exception){output.delete();throw e}finally{api.close()}
     }
 }
@@ -36,7 +36,7 @@ class ApkInstallActivity:ComponentActivity(){
     private fun install(){
         val path=file?:return
         try{startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(FileProvider.getUriForFile(this,"$packageName.previews",path),"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))}
-        catch(e:Exception){Toast.makeText(this,"Android-Installer nicht verfügbar: "+e.message,Toast.LENGTH_LONG).show()};finish()
+        catch(e:Exception){Toast.makeText(this,ui("Android-Installer nicht verfügbar: ")+e.message,Toast.LENGTH_LONG).show()};finish()
     }
 }
 @Composable fun InstallApkButton(name:String){
@@ -46,7 +46,7 @@ class ApkInstallActivity:ComponentActivity(){
         try{
             val output=ApkInstaller.prepare(context,name)
             context.startActivity(Intent(context,ApkInstallActivity::class.java).putExtra("file",output.absolutePath))
-        }catch(e:Exception){Toast.makeText(context,"APK konnte nicht vorbereitet werden: "+(e.message?:e.javaClass.simpleName),Toast.LENGTH_LONG).show()}
+        }catch(e:Exception){Toast.makeText(context,ui("APK konnte nicht vorbereitet werden: ")+(e.message?:e.javaClass.simpleName),Toast.LENGTH_LONG).show()}
         finally{busy=false}
-    }}){Text(if(busy)"APK wird geladen …" else "Installieren")}
+    }}){Text(if(busy)ui("APK wird geladen …") else ui("Installieren"))}
 }

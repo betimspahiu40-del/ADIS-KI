@@ -11,22 +11,51 @@ android {
         applicationId = "de.adis.ai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.1.27"
+        versionCode = 27
+        versionName = "0.1.28"
         resValue("string", "app_name", "ADIS KI")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
-        debug { applicationIdSuffix = if(providers.gradleProperty("adisRecoveryQa").orNull=="true") ".debug.recoveryqa" else if(providers.gradleProperty("adisContextQa").orNull=="true") ".debug.contextqa" else ".debug.fix"; versionNameSuffix = "-debug"; resValue("string", "app_name", "ADIS KI") }
-        release { isMinifyEnabled = false; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") }
+        debug {
+            val recoveryQa = providers.gradleProperty("adisRecoveryQa").orNull == "true"
+            val contextQa = providers.gradleProperty("adisContextQa").orNull == "true"
+            val personal = providers.gradleProperty("adisPairingAssets").isPresent && !contextQa && !recoveryQa
+            applicationIdSuffix = when {
+                recoveryQa -> ".debug.recoveryqa"
+                contextQa -> ".debug.contextqa"
+                else -> ".debug.fix"
+            }
+            // Keep the installed phone's package and signature, without enabling
+            // debugging in a personally provisioned distribution.
+            isDebuggable = !personal
+            versionNameSuffix = if (personal) "-personal" else "-debug"
+            resValue("string", "app_name", "ADIS KI")
+        }
+        release {
+            // Install over the original preview without shipping a debuggable build.
+            if (providers.gradleProperty("adisPhoneUpdate").orNull == "true") {
+                applicationIdSuffix = ".debug.fix"
+                versionNameSuffix = "-update"
+            }
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true; aidl = true }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
-    providers.gradleProperty("adisPairingAssets").orNull?.let { sourceSets.getByName("main").assets.srcDir(file(it)) }
+    // The full checkout and the packaged source tree put shared assets at different depths.
+    val languages = listOf("../../desktop", "../..", "../../..").map { file("$it/clients/flutter/assets/i18n") }
+        .first { it.resolve("en.json").isFile }
+    sourceSets.getByName("main").assets.srcDir(languages)
+    providers.gradleProperty("adisPairingAssets").orNull?.let { sourceSets.getByName("debug").assets.srcDir(file(it)) }
 }
 dependencies {
+    implementation("com.google.android.gms:play-services-auth-blockstore:16.4.0")
+    // Block Store also pulls an older FragmentActivity, incompatible with Activity Result APIs.
+    implementation("androidx.fragment:fragment:1.8.6")
     implementation("com.google.zxing:core:3.5.4")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
@@ -49,4 +78,5 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    androidTestImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
 }

@@ -18,16 +18,16 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun EffortControl(level:String,model:String,speed:String,enabled:Boolean,onLevel:(String)->Unit,onSpeed:(String)->Unit){
     var expanded by remember{mutableStateOf(false)}
-    val levels=listOf("light","medium","high","ultra");val labels=listOf("Leicht","Mittel","Hoch","Ultra");val index=levels.indexOf(level).coerceAtLeast(0)
+    val levels=listOf("light","medium","high","ultra");val labels=listOf(ui("Leicht"),ui("Mittel"),ui("Hoch"),ui("Ultra"));val index=levels.indexOf(level).coerceAtLeast(0)
     Row(verticalAlignment=Alignment.CenterVertically){
         IconToggleButton(checked=speed!="normal",onCheckedChange={onSpeed(if(it)"fastdai" else "normal")},enabled=enabled,modifier=Modifier.size(36.dp)){BoltIcon(if(speed!="normal")Color(0xFF62A8FF)else MaterialTheme.colorScheme.onSurfaceVariant)}
         Box{
             TextButton(onClick={expanded=true},enabled=enabled){Text(labels[index]+" ⌄",fontSize=12.sp)}
             DropdownMenu(expanded=expanded,onDismissRequest={expanded=false},shape=RoundedCornerShape(20.dp),containerColor=Color(0xFF292A2D),modifier=Modifier.width(290.dp)){
                 Column(Modifier.padding(horizontal=16.dp,vertical=8.dp)){
-                    Row(verticalAlignment=Alignment.CenterVertically){BoltIcon(Color(0xFFADB0B7));Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally){Text(labels[index],color=Color(0xFF62A8FF),fontWeight=FontWeight.SemiBold);Text(model,fontSize=11.sp,color=Color(0xFFB6B8BD),maxLines=1)};IconButton(onClick={onLevel("medium")},modifier=Modifier.size(30.dp)){Icon(Icons.Outlined.Refresh,"Auf Mittel zurücksetzen",tint=Color(0xFFADB0B7))}}
+                    Row(verticalAlignment=Alignment.CenterVertically){BoltIcon(Color(0xFFADB0B7));Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally){Text(labels[index],color=Color(0xFF62A8FF),fontWeight=FontWeight.SemiBold);Text(model,fontSize=11.sp,color=Color(0xFFB6B8BD),maxLines=1)};IconButton(onClick={onLevel("medium")},modifier=Modifier.size(30.dp)){Icon(Icons.Outlined.Refresh,ui("Auf Mittel zurücksetzen"),tint=Color(0xFFADB0B7))}}
                     Slider(value=index.toFloat(),onValueChange={onLevel(levels[it.roundToInt().coerceIn(0,3)])},valueRange=0f..3f,steps=2,thumb={Box(Modifier.size(28.dp).background(Color.White,RoundedCornerShape(50)))},colors=SliderDefaults.colors(thumbColor=Color.White,activeTrackColor=Color(0xFF3986FA),inactiveTrackColor=Color(0xFF4B4D52)))
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("Leicht",fontSize=10.sp,color=Color.LightGray);Text("Ultra",fontSize=10.sp,color=Color.LightGray)}
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(ui("Leicht"),fontSize=10.sp,color=Color.LightGray);Text(ui("Ultra"),fontSize=10.sp,color=Color.LightGray)}
                 }
             }
         }

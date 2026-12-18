@@ -21,7 +21,9 @@ object ConnectionPolicy {
         val samePin=pin(currentPin).matches(Regex("[a-f0-9]{64}"))&&pin(currentPin)==pin(bootstrapPin)
         val secure=try{URI(current).scheme=="https"}catch(_:Exception){false}
         val candidates=(listOf(current)+saved+(if(current.isBlank()||samePin)bootstrap else emptyList())).filter{valid(it)&&(!secure||URI(it).scheme=="https")}.map{it.trimEnd('/')}.distinct()
-        return if(vpn)candidates.sortedBy{if(lan(it))1 else 0}else candidates
+        // Avoid trying unreachable VPN hostnames first on a home Wi-Fi connection.
+        // Kotlin's stable ordering preserves the last good route within each group.
+        return candidates.sortedBy { if (lan(it) == vpn) 1 else 0 }
     }
     fun retryDelay(failures: Int): Long = when (failures) {
         0 -> 2_000L

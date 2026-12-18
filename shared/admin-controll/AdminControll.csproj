@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <UiCatalog>$(MSBuildProjectDirectory)/../desktop/clients/flutter/assets/i18n</UiCatalog>
+    <UiCatalog Condition="!Exists('$(UiCatalog)/en.json')">$(MSBuildProjectDirectory)/../../clients/flutter/assets/i18n</UiCatalog>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -14,6 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <EmbeddedResource Include="$(UiCatalog)/*.json" LogicalName="Adis.i18n.%(Filename).json" WithCulture="false" />
     <EmbeddedResource Include="SandboxControl.ps1" />
     <EmbeddedResource Include="SandboxMemoryMonitor.ps1" />
     <EmbeddedResource Include="SandboxScreen.ps1" />

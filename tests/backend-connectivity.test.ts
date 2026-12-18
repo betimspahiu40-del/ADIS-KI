@@ -1,3 +1,4 @@
+import { samePinnedLocalServer } from "../src/main/backend";
 import { expect, it } from "vitest";
 import type { NetworkInterfaceInfo } from "node:os";
 import { mobileEndpoints, pairingPayload } from "../src/main/backendPairing";
@@ -32,4 +33,15 @@ it("honors the configured model, defaults to ADIS and preserves an explicit sele
 });
 it("reconnects quickly and backs off in an outage",()=>{
   expect([0,1,2,3,4,50].map(reconnectDelay)).toEqual([20000,2000,4000,8000,15000,15000]);
+});
+
+it("only refreshes credentials of the same pinned local backend", () => {
+  const source = {url:"https://localhost:8443",pin:"b".repeat(64),token:"original"};
+  const rotated = {...source,url:"https://127.0.0.1:9443",pin:source.pin.toUpperCase(),token:"updated"};
+  expect(samePinnedLocalServer(source, rotated)).toBe(true);
+  for (const change of [{url:"https://example.com"}, {url:"http://localhost:8443"},
+      {url:"https://localhost@example.com"}, {pin:""}, {pin:"a".repeat(64)}]) {
+    expect(samePinnedLocalServer(source,{...rotated,...change})).toBe(false);
+  }
+  expect(samePinnedLocalServer({...source,url:"https://example.com"},rotated)).toBe(false);
 });

@@ -1,3 +1,5 @@
+import 'ui_language.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -12,11 +14,39 @@ import 'backend.dart';
 import 'work_receipts.dart';
 import 'platform.dart';
 
-class AdisApp extends StatelessWidget {
+class AdisApp extends StatefulWidget {
   const AdisApp({super.key, this.vault});
   final CredentialVault? vault;
   @override
+  State<AdisApp> createState() => _AdisAppState();
+}
+
+class _AdisAppState extends State<AdisApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Future<void> didChangeLocales(List<Locale>? locales) async {
+    if (locales == null || locales.isEmpty) return;
+    await loadInterface(locales.first);
+    if (mounted) setState(() {});
+  }
+
+  @override
   Widget build(BuildContext context) => MaterialApp(
+    builder: (_, child) => Directionality(
+      textDirection: rightToLeft ? TextDirection.rtl : TextDirection.ltr,
+      child: child!,
+    ),
     debugShowCheckedModeBanner: false,
     title: 'ADIS KI',
     theme: ThemeData(
@@ -29,7 +59,7 @@ class AdisApp extends StatelessWidget {
         brightness: Brightness.dark,
       ),
     ),
-    home: ChatHome(vault: vault),
+    home: ChatHome(vault: widget.vault),
   );
 }
 
@@ -57,6 +87,43 @@ class _ChatHomeState extends State<ChatHome> {
       project = '';
   Map<String, dynamic>? usage;
   bool busy = false, polling = false;
+  Timer? retry;
+  int connectionAttempt = 0, selection = 0, missed = 0;
+  bool restoring = false;
+  bool unavailable = false;
+
+  void scheduleCheck() {
+    retry?.cancel();
+    if (!mounted) return;
+    final seconds = missed == 0 ? 25 : [0, 3, 6, 12, 20][missed.clamp(1, 4)];
+    retry = Timer(Duration(seconds: seconds), () async {
+      if (!mounted) return;
+      final active = backend;
+      if (busy || restoring) {
+        scheduleCheck();
+        return;
+      }
+      if (active == null) {
+        await restore();
+        return;
+      }
+      try {
+        await active.api('/health').timeout(const Duration(seconds: 9));
+        if (!mounted || active != backend) return;
+        missed = 0;
+        if (unavailable) {
+          if (!busy) await refresh();
+          if (mounted && active == backend) setState(() => unavailable = false);
+        }
+      } catch (_) {
+        if (!mounted || active != backend) return;
+        missed++;
+        if (!unavailable) setState(() => unavailable = true);
+      }
+      scheduleCheck();
+    });
+  }
+
   Workspace? workspace;
   @override
   void initState() {
@@ -79,84 +146,145 @@ class _ChatHomeState extends State<ChatHome> {
   }
 
   Future<void> restore() async {
-    if (kIsWeb) {
-      try {
-        final saved = await storage.read(key: 'adis-connection');
-        if (saved != null) {
-          final c = jsonDecode(saved);
-          await connect(c['url'], c['token'], c['pin']);
-          clearBootstrap();
-          return;
-        }
-      } catch (_) {
-        /* An expired device token can be replaced by the private pairing link. */
-      }
-    }
-
-    if (kIsWeb && Uri.base.fragment.startsWith('code=')) {
-      final grant = Uri.splitQueryString(Uri.base.fragment)['code'];
-      clearBootstrap();
-      if (grant != null) {
+    if (restoring || !mounted || backend != null) return;
+    restoring = true;
+    final initial = connectionAttempt;
+    try {
+      final saved = await storage.read(key: 'adis-connection');
+      if (!mounted || initial != connectionAttempt) return;
+      if (saved != null) {
         try {
+          final c = jsonDecode(saved);
+          await connect(c['url'], c['token'], c['pin'], remember: false);
+          if (kIsWeb && mounted) clearBootstrap();
+          return;
+        } catch (_) {
+          if (!mounted || backend != null) return;
+          missed++;
+          setState(() => unavailable = true);
+          scheduleCheck();
+        }
+      }
+      // A one-time exchange is never repeated by the reconnect timer.
+      if (kIsWeb && Uri.base.fragment.startsWith('code=')) {
+        final grant = Uri.splitQueryString(Uri.base.fragment)['code'];
+        clearBootstrap();
+        if (grant != null) {
           var installation = await storage.read(key: 'adis-installation');
           installation ??= const Uuid().v4();
           await storage.write(key: 'adis-installation', value: installation);
           final c = Backend(Uri.base.origin, '', '');
-          final paired = await c.api(
-            '/pair',
-            method: 'POST',
-            body: {
-              'code': grant,
-              'installationId': installation,
-              'deviceName': 'ADIS KI Web',
-            },
-          );
-          c.close();
-          await connect(Uri.base.origin, paired['token'], '');
-          return;
-        } catch (e) {
-          note('Automatische Kopplung fehlgeschlagen: $e');
+          try {
+            final paired = await c
+                .api(
+                  '/pair',
+                  method: 'POST',
+                  body: {
+                    'code': grant,
+                    'installationId': installation,
+                    'deviceName': 'ADIS KI Web',
+                  },
+                )
+                .timeout(const Duration(seconds: 15));
+            if (mounted && backend == null) {
+              await connect(Uri.base.origin, paired['token'], '');
+            }
+          } finally {
+            c.close();
+          }
         }
       }
-    }
-    try {
-      final value = await storage.read(key: 'adis-connection');
-      if (value != null) {
-        final c = jsonDecode(value);
-        await connect(c['url'], c['token'], c['pin']);
-      }
-    } catch (_) {
-      /* No plaintext fallback when an OS keyring is unavailable. */
+    } catch (e) {
+      note(ui('Verbindung fehlgeschlagen'));
+    } finally {
+      restoring = false;
     }
   }
 
-  Future<void> connect(String url, String token, String pin) async {
+  Future<void> connect(
+    String url,
+    String token,
+    String pin, {
+    bool remember = true,
+  }) async {
+    final attempt = ++connectionAttempt;
     final candidate = Backend(url, token, pin);
-    final health = await candidate.api('/health');
-    if (health['ollama'] != true) {
-      note('Backend verbunden · Modellserver noch nicht bereit');
-    }
-    backend?.close();
-    backend = candidate;
-    final settings = await candidate.api('/settings');
-    final hub = await candidate.api('/models');
-    model = settings['model'] ?? '';
-    effort = settings['reasoningLevel'] ?? 'medium';
-    models = hub['models'] ?? [];
-    await refresh();
     try {
-      await storage.write(
-        key: 'adis-connection',
-        value: jsonEncode({'url': url, 'token': token, 'pin': pin}),
-      );
+      final health = await candidate
+          .api('/health')
+          .timeout(const Duration(seconds: 9));
+      final settings = await candidate
+          .api('/settings')
+          .timeout(const Duration(seconds: 10));
+      final list = await candidate
+          .api('/chats')
+          .timeout(const Duration(seconds: 15));
+      if (!mounted || attempt != connectionAttempt || busy) return;
+      if (health is! Map || settings is! Map || list is! List) {
+        throw FormatException(ui('Verbindung fehlgeschlagen'));
+      }
+      if (health['ollama'] != true) {
+        note(ui('Backend verbunden · Modellserver noch nicht bereit'));
+      }
+      final previous = backend;
+      setState(() {
+        backend = candidate;
+        model = settings['model']?.toString() ?? '';
+        effort = settings['reasoningLevel']?.toString() ?? 'medium';
+        chats = chatRecords(list);
+        models = [];
+        unavailable = false;
+        missed = 0;
+      });
+      previous?.close();
+      scheduleCheck();
+      unawaited(loadModels(candidate));
+      if (remember) {
+        try {
+          await storage.write(
+            key: 'adis-connection',
+            value: jsonEncode({'url': url, 'token': token, 'pin': pin}),
+          );
+        } catch (_) {
+          note(
+            ui(
+              'Schlüsselbund nicht verfügbar. Verbindung gilt für diese Sitzung.',
+            ),
+          );
+        }
+      }
+    } finally {
+      if (backend != candidate) candidate.close();
+    }
+  }
+
+  Future<void> loadModels(Backend source) async {
+    try {
+      final hub = await source
+          .api('/models')
+          .timeout(const Duration(seconds: 20));
+      if (mounted && source == backend && hub is Map) {
+        setState(
+          () =>
+              models = recordList(hub['models'])
+                  .where((m) => m['name'] is String)
+                  .toList(),
+        );
+      }
     } catch (_) {
-      note('Schlüsselbund nicht verfügbar. Verbindung gilt für diese Sitzung.');
+      /* Optional model discovery cannot block a conversation. */
     }
   }
 
   Future<void> refresh() async {
-    chats = await backend!.api('/chats');
-    if (mounted) setState(() {});
+    final active = backend;
+    if (active == null) return;
+    final list = await active
+        .api('/chats')
+        .timeout(const Duration(seconds: 15));
+    if (list is List && mounted && active == backend) {
+      setState(() => chats = chatRecords(list));
+    }
   }
 
   Future<void> setup() async {
@@ -169,40 +297,42 @@ class _ChatHomeState extends State<ChatHome> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Deinen Laptop verbinden'),
+        title: Text(ui('Deinen Laptop verbinden')),
         content: SizedBox(
           width: 430,
           child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'Tailscale einschalten. Einen eigenen Kopplungscode oder dein Gerätetoken verwenden.',
+                Text(
+                  ui(
+                    'Tailscale einschalten. Einen eigenen Kopplungscode oder dein Gerätetoken verwenden.',
+                  ),
                 ),
                 TextField(
                   controller: url,
-                  decoration: const InputDecoration(
-                    labelText: 'HTTPS-Backend-Adresse',
+                  decoration: InputDecoration(
+                    labelText: ui('HTTPS-Backend-Adresse'),
                   ),
                 ),
                 TextField(
                   controller: pin,
-                  decoration: const InputDecoration(
-                    labelText: 'Zertifikat SHA-256',
+                  decoration: InputDecoration(
+                    labelText: ui('Zertifikat SHA-256'),
                   ),
                 ),
                 TextField(
                   controller: code,
                   obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Einmaliger Kopplungscode',
+                  decoration: InputDecoration(
+                    labelText: ui('Einmaliger Kopplungscode'),
                   ),
                 ),
                 TextField(
                   controller: token,
                   obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Oder vorhandenes Gerätetoken',
+                  decoration: InputDecoration(
+                    labelText: ui('Oder vorhandenes Gerätetoken'),
                   ),
                 ),
               ],
@@ -212,11 +342,11 @@ class _ChatHomeState extends State<ChatHome> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Abbrechen'),
+            child: Text(ui('Abbrechen')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Verbinden'),
+            child: Text(ui('Verbinden')),
           ),
         ],
       ),
@@ -238,24 +368,36 @@ class _ChatHomeState extends State<ChatHome> {
       c.close();
     }
     await connect(url.text.trim(), credential, pin.text);
-    note('Verbunden');
+    note(ui('Verbunden'));
   }
 
   Future<void> openChat(String id) async {
-    if (busy) return;
-    final c = await backend!.api('/chats/$id');
-    if (mounted) {
+    final source = backend;
+    if (busy || !mounted || source == null) return;
+    final requested = ++selection;
+    final c = await source.api('/chats/$id');
+    if (mounted &&
+        source == backend &&
+        !busy &&
+        requested == selection &&
+        c is Map &&
+        (c['id'] == null || c['id'] == id) &&
+        c['messages'] is List) {
       setState(() {
         chat = id;
         messages = visibleTranscript(c['messages'] as List);
-        usage = c['contextUsage'];
+        usage = c['contextUsage'] is Map<String, dynamic>
+            ? c['contextUsage']
+            : null;
         partial = '';
       });
     }
   }
 
   Future<void> chooseProject() async {
-    final path = await getDirectoryPath(confirmButtonText: 'Projekt freigeben');
+    final path = await getDirectoryPath(
+      confirmButtonText: ui('Projekt freigeben'),
+    );
     if (path == null) return;
     if (session.isNotEmpty) {
       await backend!.api('/desktop/session/$session', method: 'DELETE');
@@ -285,13 +427,13 @@ class _ChatHomeState extends State<ChatHome> {
           final args = Map<String, dynamic>.from(r['arguments']);
           Map<String, dynamic> result;
           try {
-            if (!busy) throw StateError('Kein aktiver Auftrag');
+            if (!busy) throw StateError(ui('Kein aktiver Auftrag'));
             if (!['directory.list', 'file.read', 'doctor'].contains(action)) {
               if (!mounted) break;
               final yes = await showDialog<bool>(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  title: Text('Lokale Aktion · $action'),
+                  title: Text('${ui('Lokale Aktion')} · $action'),
                   content: SizedBox(
                     width: 600,
                     child: SingleChildScrollView(
@@ -303,16 +445,16 @@ class _ChatHomeState extends State<ChatHome> {
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('Ablehnen'),
+                      child: Text(ui('Ablehnen')),
                     ),
                     FilledButton(
                       onPressed: () => Navigator.pop(ctx, true),
-                      child: const Text('Einmal ausführen'),
+                      child: Text(ui('Einmal ausführen')),
                     ),
                   ],
                 ),
               );
-              if (yes != true) throw StateError('Vom Nutzer abgelehnt');
+              if (yes != true) throw StateError(ui('Vom Nutzer abgelehnt'));
             }
             result = await workspace!.execute(action, args);
           } catch (e) {
@@ -331,7 +473,7 @@ class _ChatHomeState extends State<ChatHome> {
         await Future<void>.delayed(const Duration(milliseconds: 650));
       }
     } catch (e) {
-      if (mounted) note('Desktop-Sitzung getrennt: $e');
+      if (mounted) note("${ui('Verbindung unterbrochen')} · $e");
       session = '';
     } finally {
       polling = false;
@@ -361,14 +503,14 @@ class _ChatHomeState extends State<ChatHome> {
     if (text == '/normal') {
       setState(() => speed = 'normal');
       input.clear();
-      note('Standard angewendet');
+      note(ui('Standard angewendet'));
       return;
     }
     for (final command in ['/fastdai', '/fast']) {
       if (text == command || text.startsWith('$command ')) {
         speed = command.substring(1);
         text = text.substring(command.length).trim();
-        note('Angewendet · nur nächster Auftrag');
+        note(ui('Angewendet · nur nächster Auftrag'));
         if (text.isEmpty) {
           setState(() {});
           input.clear();
@@ -402,7 +544,7 @@ class _ChatHomeState extends State<ChatHome> {
     setState(() {
       busy = true;
       partial = '';
-      activity = 'Auftrag wird vorbereitet …';
+      activity = ui('Auftrag wird vorbereitet …');
       usage = null;
       liveSteps.clear();
       messages = [
@@ -485,7 +627,7 @@ class _ChatHomeState extends State<ChatHome> {
     if (error != null) throw Exception(error);
     if (!completed) {
       throw Exception(
-        'Antwort unterbrochen. Verlauf bleibt auf dem Backend erhalten.',
+        ui('Antwort unterbrochen. Verlauf bleibt auf dem Backend erhalten.'),
       );
     }
   }
@@ -498,6 +640,7 @@ class _ChatHomeState extends State<ChatHome> {
   void newChat() {
     if (busy) return;
     setState(() {
+      selection++;
       chat = null;
       messages = [];
       usage = null;
@@ -510,7 +653,7 @@ class _ChatHomeState extends State<ChatHome> {
         name.contains('/') ||
         name.contains('\\') ||
         name == '..') {
-      throw const FormatException('Ungültiger Dateiname');
+      throw FormatException(ui('Ungültiger Dateiname'));
     }
     final location = kIsWeb ? null : await getSaveLocation(suggestedName: name);
     if (!kIsWeb && location == null) return;
@@ -519,7 +662,7 @@ class _ChatHomeState extends State<ChatHome> {
       Uint8List.fromList(bytes),
       name: name,
     ).saveTo(location?.path ?? name);
-    note(kIsWeb ? 'Download gestartet' : 'Datei gespeichert');
+    note(kIsWeb ? ui('Download gestartet') : ui('Datei gespeichert'));
   }
 
   Future<void> upload() async {
@@ -538,7 +681,7 @@ class _ChatHomeState extends State<ChatHome> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Workspace-Dateien'),
+        title: Text(ui('Workspace-Dateien')),
         content: SizedBox(
           width: 620,
           height: 430,
@@ -559,7 +702,7 @@ class _ChatHomeState extends State<ChatHome> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Schließen'),
+            child: Text(ui('Schließen')),
           ),
         ],
       ),
@@ -571,7 +714,7 @@ class _ChatHomeState extends State<ChatHome> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Skript prüfen'),
+        title: Text(ui('Skript prüfen')),
         content: SizedBox(
           width: 650,
           child: SingleChildScrollView(
@@ -581,11 +724,11 @@ class _ChatHomeState extends State<ChatHome> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Abbrechen'),
+            child: Text(ui('Abbrechen')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Ausführen'),
+            child: Text(ui('Ausführen')),
           ),
         ],
       ),
@@ -594,25 +737,28 @@ class _ChatHomeState extends State<ChatHome> {
     setState(() {
       busy = true;
       partial = '';
-      activity = 'Skript wird vorbereitet …';
+      activity = ui('Skript wird vorbereitet …');
       liveSteps.clear();
     });
     try {
       await consume('/chats/$chat/sandbox/stream', {'approvalId': a['id']});
     } finally {
-      if (mounted)
+      if (mounted) {
         setState(() {
           busy = false;
           partial = '';
           activity = '';
           liveSteps.clear();
         });
-      await openChat(chat!);
+        await openChat(chat!);
+      }
     }
   }
 
   @override
   void dispose() {
+    connectionAttempt++;
+    retry?.cancel();
     polling = false;
     workspace?.stop();
     backend?.close();
@@ -640,7 +786,7 @@ class _ChatHomeState extends State<ChatHome> {
         FilledButton.tonalIcon(
           onPressed: busy ? null : newChat,
           icon: const Icon(Icons.add),
-          label: const Text('Neue Aufgabe'),
+          label: Text(ui('Neue Aufgabe')),
         ),
         const SizedBox(height: 18),
         Expanded(
@@ -650,7 +796,7 @@ class _ChatHomeState extends State<ChatHome> {
                 ListTile(
                   selected: c['id'] == chat,
                   title: Text(
-                    c['title'] ?? 'Chat',
+                    c['title']?.toString() ?? ui('Chat'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -664,7 +810,7 @@ class _ChatHomeState extends State<ChatHome> {
           ListTile(
             leading: const Icon(Icons.folder_open),
             title: Text(
-              project.isEmpty ? 'Projekt öffnen' : project.split('/').last,
+              project.isEmpty ? ui('Projekt öffnen') : project.split('/').last,
             ),
             onTap: backend == null || busy
                 ? null
@@ -672,13 +818,17 @@ class _ChatHomeState extends State<ChatHome> {
           ),
         ListTile(
           leading: const Icon(Icons.storage),
-          title: const Text('Dateien'),
+          title: Text(ui('Dateien')),
           onTap: () => guarded(files),
         ),
         ListTile(
           leading: const Icon(Icons.settings_outlined),
           title: Text(
-            backend == null ? 'Laptop verbinden' : 'Verbunden · $platformName',
+            unavailable
+                ? ui('Verbindung wird wiederhergestellt')
+                : backend == null
+                ? ui('Laptop verbinden')
+                : "${ui('Verbunden')} · $platformName",
           ),
           onTap: busy ? null : () => guarded(setup),
         ),
@@ -688,7 +838,7 @@ class _ChatHomeState extends State<ChatHome> {
   );
   Future<void> effortDialog() async {
     const levels = ['light', 'medium', 'high', 'ultra'];
-    const labels = ['Leicht', 'Mittel', 'Hoch', 'Ultra'];
+    final labels = [ui('Leicht'), ui('Mittel'), ui('Hoch'), ui('Ultra')];
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -739,9 +889,9 @@ class _ChatHomeState extends State<ChatHome> {
                       update(() {});
                     },
                   ),
-                  const Row(
+                  Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [Text('Leicht'), Text('Ultra')],
+                    children: [Text(ui('Leicht')), Text(ui('Ultra'))],
                   ),
                 ],
               ),
@@ -780,11 +930,10 @@ class _ChatHomeState extends State<ChatHome> {
                 ),
               ),
             ),
-          if ((m['workSteps'] as List? ?? []).isNotEmpty ||
-              m['execution'] is Map)
+          if (recordList(m['workSteps']).isNotEmpty || m['execution'] is Map)
             WorkReceipts(
               steps: [
-                ...(m['workSteps'] as List? ?? []).cast<Map<String, dynamic>>(),
+                ...recordList(m['workSteps']),
                 if (m['execution'] case final Map execution)
                   executionStep(execution),
               ],
@@ -840,7 +989,7 @@ class _ChatHomeState extends State<ChatHome> {
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            data: m['content'] ?? '',
+            data: m['content']?.toString() ?? '',
             selectable: true,
             onTapLink: (text, url, title) {
               if (url != null &&
@@ -854,31 +1003,31 @@ class _ChatHomeState extends State<ChatHome> {
               padding: const EdgeInsets.only(top: 14),
               child: Text(text, style: const TextStyle(color: Colors.white70)),
             ),
-          if ((m['artifacts'] as List? ?? []).isNotEmpty)
+          if (m['artifacts'] is List)
             ResultFiles(
-              files: (m['artifacts'] as List).cast<Map<String, dynamic>>(),
+              files: recordList(m['artifacts']),
               onSave: (name) => guarded(() => download(name)),
             ),
           if (!localDesktop)
-            for (final a in m['approvals'] ?? [])
-              if (a['status'] == 'pending')
+            for (final a in recordList(m['approvals']))
+              if (a['status'] == 'pending' && hasActionId(a))
                 OutlinedButton.icon(
                   onPressed: busy ? null : () => guarded(() => sandbox(a)),
                   icon: const Icon(Icons.terminal),
-                  label: const Text('Sandbox-Skript prüfen'),
+                  label: Text(ui('Sandbox-Skript prüfen')),
                 )
               else if (a['status'] == 'failed' && a['error'] is String)
                 SelectableText(
                   a['error'],
                   style: const TextStyle(color: Colors.redAccent),
                 ),
-          if ((m['sources'] as List? ?? []).isNotEmpty)
+          if (readableSources(m['sources']).isNotEmpty)
             ExpansionTile(
-              title: const Text('Quellen'),
+              title: Text(ui('Quellen')),
               children: [
-                for (final source in m['sources'])
+                for (final source in readableSources(m['sources']))
                   ListTile(
-                    title: Text(source['title'] ?? source['url']),
+                    title: Text(source['title']?.toString() ?? source['url']),
                     onTap: () => launchUrl(Uri.parse(source['url'])),
                   ),
               ],
@@ -917,24 +1066,24 @@ class _ChatHomeState extends State<ChatHome> {
                     color: Color(0xff65ddbf),
                   ),
                   const SizedBox(height: 26),
-                  const Text(
-                    'Große Ideen.\nDein Workspace.',
-                    style: TextStyle(
+                  Text(
+                    ui('Große Ideen.\nDein Workspace.'),
+                    style: const TextStyle(
                       fontSize: 42,
                       fontWeight: FontWeight.w700,
                       height: 1.15,
                     ),
                   ),
                   const SizedBox(height: 18),
-                  const Text(
-                    'Denken, entwickeln und gemeinsam weiterbauen.',
+                  Text(
+                    ui('Denken, entwickeln und gemeinsam weiterbauen.'),
                     style: TextStyle(color: Colors.white54),
                   ),
                   const SizedBox(height: 24),
                   if (backend == null)
                     FilledButton(
                       onPressed: () => guarded(setup),
-                      child: const Text('Laptop verbinden'),
+                      child: Text(ui('Laptop verbinden')),
                     ),
                 ],
               ),
@@ -973,8 +1122,8 @@ class _ChatHomeState extends State<ChatHome> {
                 controller: input,
                 minLines: 1,
                 maxLines: 7,
-                decoration: const InputDecoration(
-                  hintText: 'Beschreibe, was du bauen möchtest …',
+                decoration: InputDecoration(
+                  hintText: ui('Beschreibe, was du bauen möchtest …'),
                   border: InputBorder.none,
                   contentPadding: EdgeInsets.all(10),
                 ),
@@ -994,7 +1143,7 @@ class _ChatHomeState extends State<ChatHome> {
               Row(
                 children: [
                   IconButton(
-                    tooltip: 'Datei anhängen',
+                    tooltip: ui('Datei anhängen'),
                     onPressed: backend == null || busy
                         ? null
                         : () => guarded(upload),
@@ -1003,11 +1152,11 @@ class _ChatHomeState extends State<ChatHome> {
                   TextButton(
                     onPressed: busy ? null : effortDialog,
                     child: Text(
-                      '${{'light': 'Leicht', 'medium': 'Mittel', 'high': 'Hoch', 'ultra': 'Ultra'}[effort]} ⌄',
+                      '${ui({'light': 'Leicht', 'medium': 'Mittel', 'high': 'Hoch', 'ultra': 'Ultra'}[effort] ?? 'Mittel')} ⌄',
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Schnellprojektmodus · ein Auftrag',
+                    tooltip: ui('Schnellprojektmodus · ein Auftrag'),
                     isSelected: speed != 'normal',
                     onPressed: busy
                         ? null
@@ -1017,7 +1166,7 @@ class _ChatHomeState extends State<ChatHome> {
                                   ? 'fastdai'
                                   : 'normal',
                             );
-                            note('Angewendet · nur nächster Auftrag');
+                            note(ui('Angewendet · nur nächster Auftrag'));
                           },
                     icon: const Icon(Icons.bolt),
                     selectedIcon: const Icon(
@@ -1031,8 +1180,8 @@ class _ChatHomeState extends State<ChatHome> {
                     child: Icon(
                       busy ? Icons.stop : Icons.arrow_upward,
                       semanticLabel: busy
-                          ? "Auftrag stoppen"
-                          : "Nachricht senden",
+                          ? ui("Auftrag stoppen")
+                          : ui("Nachricht senden"),
                     ),
                   ),
                 ],
@@ -1043,13 +1192,13 @@ class _ChatHomeState extends State<ChatHome> {
         Row(
           children: [
             IconButton(
-              tooltip: 'Kontext anzeigen',
+              tooltip: ui('Kontext anzeigen'),
               onPressed: () => showDialog<void>(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  title: const Text('Kontext'),
+                  title: Text(ui('Kontext')),
                   content: Text(
-                    '${usage?['usedTokens'] ?? '—'} / ${usage?['capacityTokens'] ?? '—'} Tokens\n${usage?['estimated'] == false ? 'Vom Modell gemeldet' : 'Geschätzt'}\nAutomatische Komprimierung ab 90 %. Vollständiger Chat bleibt erhalten.',
+                    '${usage?['usedTokens'] ?? '—'} / ${usage?['capacityTokens'] ?? '—'} Tokens\n${ui(usage?['estimated'] == false ? 'Vom Modell gemeldet' : 'Geschätzt')}\n${ui('Automatische Komprimierung ab 90 %. Vollständiger Chat bleibt erhalten.')}',
                   ),
                 ),
               ),
@@ -1071,10 +1220,10 @@ class _ChatHomeState extends State<ChatHome> {
                 ),
               ),
             ),
-            const Expanded(
+            Expanded(
               child: Text(
-                'Lokale KI kann Fehler machen. Prüfe wichtige Ergebnisse.',
-                style: TextStyle(color: Colors.white38, fontSize: 10),
+                ui('Lokale KI kann Fehler machen. Prüfe wichtige Ergebnisse.'),
+                style: const TextStyle(color: Colors.white38, fontSize: 10),
               ),
             ),
           ],
@@ -1089,15 +1238,30 @@ class _ChatHomeState extends State<ChatHome> {
       return Scaffold(
         drawer: wide ? null : Drawer(child: sidebar()),
         appBar: AppBar(
+          leading: wide
+              ? Center(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(9),
+                    child: Image.asset(
+                      'assets/adis.png',
+                      width: 32,
+                      height: 32,
+                      semanticLabel: 'ADIS KI',
+                    ),
+                  ),
+                )
+              : null,
           backgroundColor: const Color(0xff101217),
           title: Text(
-            localDesktop ? 'Dein Coding Workspace' : 'Dein Raum für Ideen',
+            localDesktop
+                ? ui('Dein Coding Workspace')
+                : ui('Dein Raum für Ideen'),
             style: const TextStyle(fontSize: 16),
           ),
           actions: [
             DropdownButton<String>(
               value: models.any((m) => m['name'] == model) ? model : null,
-              hint: const Text('Modell'),
+              hint: Text(ui('Modell')),
               items: [
                 for (final m in models)
                   DropdownMenuItem(

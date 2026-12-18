@@ -23,7 +23,7 @@ test("reconnects after an outage without changing server, credentials or replayi
   await new Promise<void>(resolve => http.listen(0,"127.0.0.1",resolve));
   const port = (http.address() as AddressInfo).port;
   const config = { url:"http://127.0.0.1:" + port, token, pin:"" };
-  const app = await electron.launch({ args:["."], env:{...process.env, ADIS_DESKTOP_DATA:root} });
+  let app = await electron.launch({ args:["."], env:{...process.env, ADIS_DESKTOP_DATA:root} });
   try {
     const page = await app.firstWindow();
     await page.waitForSelector(".titlebar");
@@ -42,6 +42,12 @@ test("reconnects after an outage without changing server, credentials or replayi
     await expect(page.locator(".profile i.online")).toHaveCount(1,{timeout:12000});
     expect(await fs.readFile(path.join(root,"backend.secret"))).toEqual(before);
     expect(healthy).toBeGreaterThan(count);
+    expect(writes).toBe(0);
+    await app.close();
+    app = await electron.launch({ args:["."], env:{...process.env, ADIS_DESKTOP_DATA:root} });
+    const reopened = await app.firstWindow();
+    await expect(reopened.locator(".profile i.online")).toHaveCount(1, {timeout: 12000});
+    expect(await fs.readFile(path.join(root,"backend.secret"))).toEqual(before);
     expect(writes).toBe(0);
   } finally { await app.close(); http.close(); }
 });

@@ -31,6 +31,25 @@ public final class PairingService {
         if(credential.length()<32||credential.length()>200)return false;String digest=hash(credential);
         return store.read(root->Json.list(root.get("deviceTokens")).stream().map(Json::map).anyMatch(device->equal(digest,Json.str(device,"hash",""))&&Instant.parse(Json.str(device,"expires",Instant.EPOCH.toString())).isAfter(Instant.now())));
     }
+    // Refresh only an existing live device. Check expiry and revocation atomically.
+    // Renewal never creates a credential and never changes the pairing grant.
+    Map<String,Object> renew(String credential){
+        if(credential.length()!=43)throw new SecurityException("Gerätezugriff erforderlich");
+        String digest=hash(credential);
+        return store.change(root->{
+            var device=Json.list(root.get("deviceTokens")).stream().map(Json::map)
+                .filter(row->equal(digest,Json.str(row,"hash",""))).findFirst()
+                .orElseThrow(()->new SecurityException("Gerätezugriff erforderlich"));
+            Instant expiry=Instant.parse(Json.str(device,"expires",Instant.EPOCH.toString()));
+            Instant now=Instant.now();
+            if(!expiry.isAfter(now))throw new SecurityException("Gerätezugriff abgelaufen");
+            if(expiry.isBefore(now.plus(Duration.ofDays(45)))){
+                expiry=now.plus(Duration.ofDays(180));
+                device.put("expires",expiry.toString());
+            }
+            return Json.obj("expires",expiry.toString());
+        });
+    }
     public Map<String,Object> exchange(String code,String installationId,String label,String address){
         if(code.length()!=43||label.length()>80)throw new SecurityException("Kopplung ungültig");
         try{installationId=UUID.fromString(installationId).toString();}catch(IllegalArgumentException e){throw new SecurityException("Installation ungültig");}

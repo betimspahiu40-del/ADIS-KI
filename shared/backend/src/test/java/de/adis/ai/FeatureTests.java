@@ -10,7 +10,33 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class FeatureTests {
-    static void run(Path root)throws Exception{language();memory(root);pairing(root);media();ControlFeatureTests.run(root);api(root);}
+    static void run(Path root)throws Exception{language();streaming();memory(root);pairing(root);media();ControlFeatureTests.run(root);api(root);}
+    private static void streaming() throws Exception {
+        var sink=new java.io.ByteArrayOutputStream();
+        try(var channel=new ProgressStream(sink,false)){
+            channel.send(Json.obj("stage",1));
+            channel.heartbeat(System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(12));
+            channel.send(Json.obj("stage",2));
+            CoreTests.check(sink.toString(StandardCharsets.UTF_8).equals("{\"stage\":1}\n\n{\"stage\":2}\n"),
+                "Idle pulses preserve complete NDJSON frames");
+            channel.heartbeat(System.nanoTime()+java.util.concurrent.TimeUnit.HOURS.toNanos(1));
+            CoreTests.check(sink.toString(StandardCharsets.UTF_8).endsWith("2}\n"),"A wedged stream cannot ping forever");
+        }
+        var offline=new java.io.OutputStream(){public void write(int ignored)throws java.io.IOException{throw new java.io.IOException("disconnect");}};
+        try(var channel=new ProgressStream(offline,true)){
+            channel.send(Json.obj("progress",1));channel.send(Json.obj("done",true));
+        }
+        try(var channel=new ProgressStream(offline,false)){
+            try {
+                channel.send(Json.obj("progress",1));
+                throw new AssertionError("Non-resumable stream ignored disconnect");
+            } catch(java.io.UncheckedIOException offlineFailure) {
+                CoreTests.check("disconnect".equals(offlineFailure.getCause().getMessage()),"Non-resumable stream reports disconnect");
+            }
+        }
+        CoreTests.check(AndroidApkQa.timeoutSeconds(true,5)>600&&AndroidApkQa.timeoutSeconds(true,100)==AndroidApkQa.timeoutSeconds(true,8),
+            "Emulator gives every click time and caps the plan length");
+    }
     private static void language(){
         var saved=Settings.defaults();
         var en=ClientLanguage.parse("en-GB,en;q=0.8,de;q=0.1");
@@ -60,6 +86,11 @@ final class FeatureTests {
             CoreTests.check(!Json.write(store.read(value->value)).contains(code)&&!Json.write(store.read(value->value)).contains(deviceToken),"pairing storage contains hashes instead of access secrets");
             store.change(value->{Json.map(Json.list(value.get("pairingGrants")).get(0)).put("expires",Instant.EPOCH.toString());return null;});
             CoreTests.rejects(()->service.exchange(code,installation,"Test Android","127.0.0.1"),"expired automatic pairing grant rejected");
+            CoreTests.rejects(()->service.renew(CoreTests.TOKEN),"Cannot renew a master credential");
+            store.change(value->{Json.map(Json.list(value.get("deviceTokens")).get(0)).put("expires",Instant.now().plusSeconds(1200).toString());return null;});
+            var renewed=service.renew(deviceToken);
+            CoreTests.check(Instant.parse((String)renewed.get("expires")).isAfter(Instant.now().plusSeconds(179L*86400))&&service.devices().size()==1,"A valid active device retains its current access without duplication");
+            CoreTests.check(service.renew(deviceToken).equals(renewed),"An early repeat does not change the device lease");
             String oldQr=Json.str(service.issueMobile(),"code","");
             var freshQr=service.issueMobile();
             CoreTests.rejects(()->service.exchange(oldQr,Store.id(),"Phone","127.0.0.1"),"replacement QR retires the unused grant");
@@ -67,6 +98,10 @@ final class FeatureTests {
             String nextCode=Json.str(freshQr,"code",""), nextInstall=Store.id();
             String pairedAgain=Json.str(service.exchange(nextCode,nextInstall,"New installation","127.0.0.1"),"token","");
             CoreTests.check(!pairedAgain.equals(deviceToken)&&service.authorized(pairedAgain),"reinstalled app obtains independent device access");
+            store.change(value->{Json.map(Json.list(value.get("deviceTokens")).get(1)).put("expires",Instant.EPOCH.toString());return null;});
+            CoreTests.rejects(()->service.renew(pairedAgain),"Expired access cannot be restored by a device");
+            service.revoke(Json.str(Json.map(service.devices().get(1)),"id",""));
+            CoreTests.rejects(()->service.renew(pairedAgain),"Revocation survives reinstall");
             CoreTests.rejects(()->service.exchange(nextCode,Store.id(),"Other","127.0.0.1"),"a used QR cannot be used on another device");
         }
         try(var store=new Store(directory)){CoreTests.check(new PairingService(store,CoreTests.TOKEN).authorized(deviceToken),"paired device credential survives backend restart");}

@@ -53,22 +53,22 @@ internal sealed partial class ControlWindow : Form
         output.ForeColor = ForeColor;
         command.BackColor = Color.FromArgb(34, 46, 63);
         command.ForeColor = ForeColor;
-        command.PlaceholderText = "Befehl für die ausgewählte Umgebung";
-        target.Items.AddRange(["Windows Sandbox", "Docker-Container"]);
+        command.PlaceholderText = Ui.T("Befehl für die ausgewählte Umgebung");
+        target.Items.AddRange(["Windows Sandbox", Ui.T("Docker-Container")]);
         target.SelectedIndex = 0;
         controls.Controls.Add(target);
-        AddButton("Verbinden", async () => { if (IsContainer) await ConnectContainer(); else await OpenSandbox(); await RefreshStatus(); });
-        AddButton("Bildschirmfreigabe", OpenSandboxScreen);
-        AddButton("Android-Emulator live", OpenAndroidEmulatorPreview);
-        AddButton("Sandbox-Fenster", () => { ShowSandbox(); return Task.CompletedTask; });
-        AddButton("Android Studio in Sandbox", () => SendSandbox("studio", ""));
+        AddButton(Ui.T("Verbinden"), async () => { if (IsContainer) await ConnectContainer(); else await OpenSandbox(); await RefreshStatus(); });
+        AddButton(Ui.T("Bildschirmfreigabe"), OpenSandboxScreen);
+        AddButton(Ui.T("Android-Emulator live"), OpenAndroidEmulatorPreview);
+        AddButton(Ui.T("Sandbox-Fenster"), () => { ShowSandbox(); return Task.CompletedTask; });
+        AddButton(Ui.T("Android Studio in Sandbox"), () => SendSandbox("studio", ""));
         AddButton("Web", OpenWeb);
-        AddButton("EXE auswählen und installieren", Install);
-        AddButton("KI-Werkzeuge übernehmen", PublishContainerToolchain);
-        AddButton("KI-Werkzeuge zurücksetzen", ResetContainerToolchain);
+        AddButton(Ui.T("EXE auswählen und installieren"), Install);
+        AddButton(Ui.T("KI-Werkzeuge übernehmen"), PublishContainerToolchain);
+        AddButton(Ui.T("KI-Werkzeuge zurücksetzen"), ResetContainerToolchain);
         AddButton("CMD Control", () => Execute("cmd"));
         AddButton("PowerShell Control", () => Execute("powershell"));
-        AddButton("Status aktualisieren", RefreshStatus);
+        AddButton(Ui.T("Status aktualisieren"), RefreshStatus);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 1, RowCount = 5 };
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -121,14 +121,14 @@ internal sealed partial class ControlWindow : Form
 
     private async Task ConnectOnOpen()
     {
-        status.Text = "Windows Sandbox und Docker-Verbindung werden geprüft …";
+        status.Text = Ui.T("Windows Sandbox und Docker-Verbindung werden geprüft …");
         var connections = await Task.WhenAll(
             ConnectAtStartup("Windows Sandbox", async () =>
             {
                 await OpenSandbox(showExisting: false);
                 _ = RequireSandboxSession();
             }),
-            ConnectAtStartup("Docker-Container", async () => { await ConnectContainer(); }));
+            ConnectAtStartup(Ui.T("Docker-Container"), async () => { await ConnectContainer(); }));
         WriteOutput(string.Join(Environment.NewLine, connections));
         await RefreshStatus();
     }
@@ -150,25 +150,25 @@ internal sealed partial class ControlWindow : Form
     {
         if (checkingConnections || IsDisposed) return;
         checkingConnections = true;
-        string sandboxStatus = "wird geprüft";
+        string sandboxStatus = Ui.T("wird geprüft");
         try
         {
             var window = SandboxWindow();
             var session = FindOwnedSandbox(ReadSandboxOwner(window));
-            sandboxStatus = window == IntPtr.Zero ? "geschlossen" : session is null ? "offen" : "verbunden" + ReadSandboxMemory(session.Channel);
+            sandboxStatus = window == IntPtr.Zero ? "geschlossen" : session is null ? "offen" : Ui.T("verbunden") + ReadSandboxMemory(session.Channel);
             var connections = await Run("docker.exe", TimeSpan.FromSeconds(10), "ps", "--filter", $"ancestor={ContainerImage}", "--format", "{{.Names}}");
-            string dockerStatus = "Docker nicht erreichbar";
+            string dockerStatus = Ui.T("Docker nicht erreichbar");
             if (connections.ExitCode == 0)
             {
                 var matching = await InspectAdminContainer();
                 var jobs = connections.Output.Split(['\r','\n'], StringSplitOptions.RemoveEmptyEntries)
                     .Count(name => name != ContainerName);
-                dockerStatus = matching?.Running == true ? "Docker verbunden" : "Docker bereit";
+                dockerStatus = matching?.Running == true ? Ui.T("Docker verbunden") : Ui.T("Docker bereit");
                 if (jobs > 0) dockerStatus += $" · aktive KI-Aufträge {jobs}";
             }
             if (!IsDisposed)
                 status.Text = $"Windows Sandbox {sandboxStatus} · {dockerStatus}" +
-                    (File.Exists(ToolchainProfile) ? " · KI-Werkzeuge freigegeben" : "");
+                    (File.Exists(ToolchainProfile) ? Ui.T(" · KI-Werkzeuge freigegeben") : "");
         }
         catch (InvalidOperationException error)
         {
@@ -219,12 +219,12 @@ internal sealed partial class ControlWindow : Form
             image is null || !IsImageId(image) || host.GetProperty("NetworkMode").GetString() != "none" ||
             host.GetProperty("Isolation").GetString() != "hyperv" || host.GetProperty("Privileged").GetBoolean() ||
             mounts.ValueKind != JsonValueKind.Array || mounts.GetArrayLength() != 1)
-            throw new InvalidOperationException("Docker-Container gehört nicht zur isolierten Admin-Sitzung.");
+            throw new InvalidOperationException(Ui.T("Docker-Container gehört nicht zur isolierten Admin-Sitzung."));
         var mount = mounts[0];
         if (mount.GetProperty("Type").GetString() != "bind" || mount.GetProperty("RW").GetBoolean() ||
             !string.Equals(mount.GetProperty("Source").GetString(), ContainerInbox, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(mount.GetProperty("Destination").GetString(), @"C:\Control", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Die Docker-Freigabe der Admin-Sitzung wurde verändert.");
+            throw new InvalidOperationException(Ui.T("Die Docker-Freigabe der Admin-Sitzung wurde verändert."));
         return new DockerSession(id, image, container.GetProperty("State").GetProperty("Running").GetBoolean(),
             host.GetProperty("AutoRemove").GetBoolean());
     }
@@ -238,7 +238,7 @@ internal sealed partial class ControlWindow : Form
         {
             var inbox = Directory.CreateDirectory(ContainerInbox);
             if ((inbox.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException("Der Container-Eingabeordner ist eine Verknüpfung.");
+                throw new InvalidOperationException(Ui.T("Der Container-Eingabeordner ist eine Verknüpfung."));
             await RequireDocker("run", "-d", "--name", ContainerName, "--label", OwnerLabel + "=1",
                 "--isolation=hyperv", "--network=none", "--memory=4g", "--cpu-count=2",
                 "--mount", $"type=bind,source={inbox.FullName},target=C:\\Control,readonly",
@@ -247,23 +247,23 @@ internal sealed partial class ControlWindow : Form
         var confirmed = await InspectAdminContainer();
         return confirmed?.Running == true
             ? confirmed
-            : throw new InvalidOperationException("Docker hat die laufende Admin-Sitzung noch nicht bestätigt.");
+            : throw new InvalidOperationException(Ui.T("Docker hat die laufende Admin-Sitzung noch nicht bestätigt."));
     }
 
     private async Task PublishContainerToolchain()
     {
-        if (!IsContainer) throw new InvalidOperationException("Wähle Docker-Container aus.");
+        if (!IsContainer) throw new InvalidOperationException(Ui.T("Wähle Docker-Container aus."));
         var session = await InspectAdminContainer()
-            ?? throw new InvalidOperationException("Verbinde zuerst den Docker-Container von Admin Controll.");
+            ?? throw new InvalidOperationException(Ui.T("Verbinde zuerst den Docker-Container von Admin Controll."));
         if (session.AutoRemove)
-            throw new InvalidOperationException("Diese ältere Sitzung ist unter Docker als temporär eingerichtet. Nutze eine dauerhafte Admin-Controll-Sitzung für KI-Werkzeuge.");
-        if (MessageBox.Show(this, "Den installierten Stand des Admin-Containers für künftige KI-Aufträge freigeben? Dabei wird der Admin-Container kurz angehalten.",
-            "KI-Werkzeuge übernehmen", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            throw new InvalidOperationException(Ui.T("Diese ältere Sitzung ist unter Docker als temporär eingerichtet. Nutze eine dauerhafte Admin-Controll-Sitzung für KI-Werkzeuge."));
+        if (MessageBox.Show(this, Ui.T("Den installierten Stand des Admin-Containers für künftige KI-Aufträge freigeben? Dabei wird der Admin-Container kurz angehalten."),
+            Ui.T("KI-Werkzeuge übernehmen"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
-        WriteOutput("Docker erstellt das Werkzeug-Image …");
+        WriteOutput(Ui.T("Docker erstellt das Werkzeug-Image …"));
         await SaveContainerToolchain(session);
         await RefreshStatus();
-        WriteOutput("Werkzeuge für neue KI-Aufträge im Docker-Container freigegeben.");
+        WriteOutput(Ui.T("Werkzeuge für neue KI-Aufträge im Docker-Container freigegeben."));
     }
 
     private static async Task SaveContainerToolchain(DockerSession session)
@@ -278,7 +278,7 @@ internal sealed partial class ControlWindow : Form
                 "--change", "LABEL de.adis.admin-controll.base=" + session.Image, session.Id, tag);
             image = result.Output.Trim();
             if (result.ExitCode != 0 || !IsImageId(image))
-                throw new InvalidOperationException("Docker konnte den Werkzeugstand nicht übernehmen. " + result.Output);
+                throw new InvalidOperationException(Ui.T("Docker konnte den Werkzeugstand nicht übernehmen. ") + result.Output);
         }
         finally
         {
@@ -299,7 +299,7 @@ internal sealed partial class ControlWindow : Form
     {
         File.Delete(ToolchainProfile);
         await RefreshStatus();
-        WriteOutput("Neue KI-Aufträge verwenden wieder das Standard-Image.");
+        WriteOutput(Ui.T("Neue KI-Aufträge verwenden wieder das Standard-Image."));
     }
 
     private static bool IsImageId(string value) => Regex.IsMatch(value, @"\Asha256:[a-f0-9]{64}\z");
@@ -337,7 +337,7 @@ internal sealed partial class ControlWindow : Form
         string profile = Path.Combine(root, "admin-controll.wsb");
         config.Save(profile);
         Process.Start(new ProcessStartInfo(profile) { UseShellExecute = true });
-        WriteOutput("Windows Sandbox startet. Auf den Sandbox-Desktop warten.");
+        WriteOutput(Ui.T("Windows Sandbox startet. Auf den Sandbox-Desktop warten."));
         for (int attempt = 0; attempt < 75; attempt++)
         {
             await Task.Delay(1000);
@@ -346,10 +346,10 @@ internal sealed partial class ControlWindow : Form
             if (owner is null) continue;
             File.WriteAllText(Path.Combine(root, "session.json"),
                 JsonSerializer.Serialize(owner));
-            WriteOutput("Windows Sandbox verbunden. CMD und PowerShell sind bereit.");
+            WriteOutput(Ui.T("Windows Sandbox verbunden. CMD und PowerShell sind bereit."));
             return;
         }
-        WriteOutput("Windows Sandbox hat die Steuerung noch nicht bestätigt.");
+        WriteOutput(Ui.T("Windows Sandbox hat die Steuerung noch nicht bestätigt."));
     }
 
     private sealed record SandboxOwner(int Pid, long Started);
@@ -396,7 +396,7 @@ internal sealed partial class ControlWindow : Form
 
     private static SandboxSession RequireSandboxSession() =>
         FindOwnedSandbox(ReadSandboxOwner(SandboxWindow())) ??
-        throw new InvalidOperationException("Starte die Windows Sandbox mit „Verbinden“ in Admin Controll und warte auf den Desktop.");
+        throw new InvalidOperationException(Ui.T("Starte die Windows Sandbox mit „Verbinden“ in Admin Controll und warte auf den Desktop."));
 
     private static IntPtr SandboxWindow()
     {
@@ -411,20 +411,20 @@ internal sealed partial class ControlWindow : Form
     private void ShowSandbox()
     {
         IntPtr window = SandboxWindow();
-        if (window == IntPtr.Zero) throw new InvalidOperationException("Windows Sandbox ist geschlossen.");
+        if (window == IntPtr.Zero) throw new InvalidOperationException(Ui.T("Windows Sandbox ist geschlossen."));
         ShowWindow(window, 9);
-        if (!SetForegroundWindow(window)) WriteOutput("Die Sandbox ist offen. Wähle ihr Fenster in der Taskleiste.");
+        if (!SetForegroundWindow(window)) WriteOutput(Ui.T("Die Sandbox ist offen. Wähle ihr Fenster in der Taskleiste."));
     }
 
     private async Task OpenSandboxScreen()
     {
-        if (IsContainer) throw new InvalidOperationException("Das Livebild gehört zum Desktop der Windows Sandbox.");
+        if (IsContainer) throw new InvalidOperationException(Ui.T("Das Livebild gehört zum Desktop der Windows Sandbox."));
         var session = RequireSandboxSession();
         string id = "screen-" + Guid.NewGuid().ToString("N");
         string folder = Directory.CreateDirectory(Path.Combine(session.Channel, id)).FullName;
         File.WriteAllText(Path.Combine(folder, "view.pulse"), "");
         using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("Adis.AdminControll.SandboxScreen.ps1")
-            ?? throw new InvalidOperationException("Bildschirmfreigabe-Komponente fehlt."))
+            ?? throw new InvalidOperationException(Ui.T("Bildschirmfreigabe-Komponente fehlt.")))
         using (var script = File.Create(Path.Combine(folder, "capture.ps1"))) resource.CopyTo(script);
         try
         {

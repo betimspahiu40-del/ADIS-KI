@@ -204,6 +204,31 @@ final class AndroidProjectTests {
                 "a native project lookup cannot substitute unrelated source");
         projects.writeBatch(id,List.of(Json.obj("path",path,"content",activity.replace("R.layout.workbench","android.R.layout.simple_list_item_1"),"expectedSha256",projects.read(id,path,0).get("sha256"))));
         CoreTests.check("pending".equals(projects.prepareBuild(id,"container").get("status")),"platform layout references do not require a project layout file");
+        String root="<TextView xmlns:android=\"http://schemas.android.com/apk/res/android\" xmlns:tools=\"http://schemas.android.com/tools\" ";
+        String resourceLayout="res/layout/contrast.xml";
+        projects.writeBatch(id,List.of(Json.obj("path",resourceLayout,"content",root+
+                "android:background=\"@drawable/badge\" android:textColor=\"@color/ink\" tools:text=\"@string/fake\"/>")));
+        try {
+            projects.prepareBuild(id,"container");
+            throw new AssertionError("Expected missing drawable and ink");
+        } catch(java.io.IOException e) {
+            CoreTests.check(e.getMessage().contains("@drawable/badge")&&e.getMessage().contains("@color/ink")&&
+                    !e.getMessage().contains("fake"),"all missing resources reported together, excluding designer-only attributes");
+        }
+        projects.writeBatch(id,List.of(
+            Json.obj("path","res/drawable-v24/badge.xml","content","<shape/>"),
+            Json.obj("path","res/values/ink.xml","content","<resources><color name=\"ink\">#123456</color></resources>")));
+        CoreTests.check("pending".equals(projects.prepareBuild(id,"container").get("status")),"qualified drawables and named colors are resolved");
+        projects.writeBatch(id,List.of(Json.obj("path",resourceLayout,"expectedSha256",projects.read(id,resourceLayout,0).get("sha256"),
+                "content",root+"android:background=\"@android:color/white\" android:textColor=\"#FFF\"/>")));
+        CoreTests.rejects(()->projects.prepareBuild(id,"container"),"an invisible white on white native text view is detected before building");
+        projects.writeBatch(id,List.of(Json.obj("path",resourceLayout,"expectedSha256",projects.read(id,resourceLayout,0).get("sha256"),
+                "content",root+"android:background=\"#101820\" android:textColor=\"#FFF\"/>")));
+        projects.writeBatch(id,List.of(Json.obj("path","src/de/adis/layouts/Extra.java","content",
+                "package de.adis.layouts; import androidx.appcompat.app.AppCompatActivity; class Extra extends AppCompatActivity {}")));
+        CoreTests.rejects(()->projects.prepareBuild(id,"container"),"missing AndroidX activity in native project");
+        projects.writeBatch(id,List.of(Json.obj("path","src/de/adis/layouts/Extra.java","expectedSha256",projects.read(id,"src/de/adis/layouts/Extra.java",0).get("sha256"),
+                "content","package de.adis.layouts; import android.app.Activity; class Extra extends Activity {}")));
         var tested=projects.prepareBuild(id,"container");
         var crash=Json.obj("stage","app-crash","package","de.adis.layouts","crash",Json.obj("process","de.adis.layouts",
                 "exception","java.lang.NullPointerException","frames",List.of("de.adis.layouts.MainActivity.lambda$save$0$de-adis-layouts-MainActivity(MainActivity.java:11)")));
@@ -287,7 +312,12 @@ final class AndroidProjectTests {
             var originalOther=server.projects.read(other.get(),path,0).get("sha256");
             var source=server.projects.read(target.get(),path,0);String initial=noteActivity("de.adis.repair");String invalid=initial.replace("import android.app.Activity;","import androidx.appcompat.app.AppCompatActivity;").replace("extends Activity","extends AppCompatActivity");server.projects.writeBatch(target.get(),List.of(Json.obj("path",path,"content",invalid,"expectedSha256",source.get("sha256"))));
             var compilerUiCheck=Json.obj("steps",List.of(Json.obj("relaunch",true,"expectedText","Notiz für heute.")));
-            var approved=server.projects.prepareBuild(target.get(),"container",compilerUiCheck);approved.put("status","failed");String error="error: package androidx.appcompat.app does not exist\n  symbol: class AppCompatActivity";approved.put("error",error);String chat=Store.id();
+            CoreTests.rejects(()->server.projects.prepareBuild(target.get(),"container",compilerUiCheck),
+                    "a new native build now catches this import before container execution");
+            // Simulate a saved approval from before the native dependency check was added.
+            var approved=Json.obj("id",Store.id(),"status","failed","projectId",target.get(),"runner","container",
+                    "sourceRevision",server.projects.read(target.get(),path,0).get("sha256"),"uiCheck",compilerUiCheck);
+            String error="error: package androidx.appcompat.app does not exist\n  symbol: class AppCompatActivity";approved.put("error",error);String chat=Store.id();
             server.store.change(r->{Json.list(r.get("chats")).add(Json.obj("id",chat,"title","Own repair fixture","messages",new ArrayList<>(List.of(Json.obj("role","user","content","Baue meine Android APK"),Json.obj("role","assistant","model","approval-model-fixture","content","Build vorbereitet","approvals",List.of(approved),"androidProjects",List.of(target.get()))))));return null;});
             var reply=server.repairProjectBuild(chat,approved,Store.id(),new java.io.IOException(error),e->{},new AtomicBoolean());
             CoreTests.check(count.get()==5&&Json.list(reply.get("approvals")).size()==1,"actual automatic repair reads source, fixes compiler cause and prepares a new build");
@@ -305,6 +335,9 @@ final class AndroidProjectTests {
             count.set(0);
             server.projects.writeBatch(target.get(),List.of(Json.obj("path",path,"content",invalid,"expectedSha256",server.projects.read(target.get(),path,0).get("sha256"))));
             var originalUiCheck=Json.obj("tapText","Eintrag öffnen","expectedText","Tagesansicht");
+            // The runtime test needs a buildable source tree, including the imported base class.
+            server.projects.writeBatch(target.get(),List.of(Json.obj("path","src/androidx/appcompat/app/AppCompatActivity.java",
+                    "content","package androidx.appcompat.app; public class AppCompatActivity extends android.app.Activity {}")));
             var runtimeApproval=server.projects.prepareBuild(target.get(),"container",originalUiCheck);
             var qa=Json.obj("status","failed","stage","user-interface","visibleText",List.of("Eintrag öffnen"),
                     "failedCheck",Json.obj("outcomeMissing",true,"expectedText","Tagesansicht"),"error","Kein Ergebnis nach bestätigtem Klick");

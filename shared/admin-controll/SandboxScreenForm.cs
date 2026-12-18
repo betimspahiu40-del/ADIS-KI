@@ -5,9 +5,9 @@ internal sealed class SandboxScreenForm : Form
     private const int FrameTimeoutMs = 5000;
     private readonly string channel;
     private readonly PictureBox screen = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(17, 24, 35) };
-    private readonly CheckBox inputEnabled = new() { Text = "Sandbox bedienen", AutoSize = true, Padding = new Padding(6), Enabled = false };
-    private readonly TextBox keyboard = new() { Width = 260, PlaceholderText = "Text an das Sandbox-Fenster senden" };
-    private readonly Label status = new() { Dock = DockStyle.Top, Height = 32, AutoEllipsis = true, Padding = new Padding(8, 6, 8, 5), Text = "Warte auf das erste Sandbox-Bild …" };
+    private readonly CheckBox inputEnabled = new() { Text = Ui.T("Sandbox bedienen"), AutoSize = true, Padding = new Padding(6), Enabled = false };
+    private readonly TextBox keyboard = new() { Width = 260, PlaceholderText = Ui.T("Text an das Sandbox-Fenster senden") };
+    private readonly Label status = new() { Dock = DockStyle.Top, Height = 32, AutoEllipsis = true, Padding = new Padding(8, 6, 8, 5), Text = Ui.T("Warte auf das erste Sandbox-Bild …") };
     private readonly System.Windows.Forms.Timer frames = new() { Interval = 190 };
     private long frameNumber = -1;
     private long nextHeartbeat;
@@ -16,14 +16,14 @@ internal sealed class SandboxScreenForm : Form
     public SandboxScreenForm(string channel)
     {
         this.channel = channel;
-        Text = "Admin Controll · Sandbox-Livebild";
+        Text = Ui.T("Admin Controll · Sandbox-Livebild");
         Width = 1060;
         Height = 720;
         MinimumSize = new Size(620, 420);
         StartPosition = FormStartPosition.CenterParent;
         Font = new Font("Segoe UI", 10);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Padding = new Padding(8) };
-        var insert = new Button { AutoSize = true, Text = "Text senden", Enabled = false };
+        var insert = new Button { AutoSize = true, Text = Ui.T("Text senden"), Enabled = false };
         var enter = new Button { AutoSize = true, Text = "Enter", Enabled = false };
         var escape = new Button { AutoSize = true, Text = "Esc", Enabled = false };
         keyboard.Enabled = false;
@@ -78,8 +78,8 @@ internal sealed class SandboxScreenForm : Form
             {
                 DisconnectInput();
                 status.Text = frameNumber < 0
-                    ? "Die Sandbox liefert noch kein Bild …"
-                    : "Livebild unterbrochen · Warte auf die Sandbox …";
+                    ? Ui.T("Die Sandbox liefert noch kein Bild …")
+                    : Ui.T("Livebild unterbrochen · Warte auf die Sandbox …");
             }
             string pointer = Path.Combine(channel, "frame");
             bool inputUnavailable = File.Exists(Path.Combine(channel, "input-unavailable"));
@@ -99,7 +99,7 @@ internal sealed class SandboxScreenForm : Form
             string inputStatus = File.Exists(acknowledgement) && new FileInfo(acknowledgement).Length <= 32000
                 ? " · " + ReadSharedText(acknowledgement)
                 : "";
-            status.Text = inputUnavailable ? "Windows Sandbox · Livebild verfügbar. Eingaben gesperrt." : "Windows Sandbox · Live" + inputStatus;
+            status.Text = inputUnavailable ? Ui.T("Windows Sandbox · Livebild verfügbar. Eingaben gesperrt.") : Ui.T("Windows Sandbox · Live") + inputStatus;
         }
         catch (IOException) { /* A new frame may replace the old one while it is being read. */ }
         catch (ArgumentException) { /* The next complete JPEG supersedes an incomplete frame. */ }

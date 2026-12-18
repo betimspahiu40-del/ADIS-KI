@@ -128,7 +128,7 @@ class Api(private val connection: Connection) {
     }
     suspend fun json(path: String, method: String = "GET", body: JSONObject? = null): Any = withContext(Dispatchers.IO) {
         // An unavailable server must not hold setup for the long generation timeout.
-        val transport = if (path == "/health" || path == "/pair" || (method == "GET" && path == "/settings")) probe else client
+        val transport = if (path == "/health" || path == "/pair" || path == "/pairing/renew" || (method == "GET" && (path == "/settings" || path == "/pairing/devices"))) probe else client
         perform(request(path, method, body),transport) { r ->
             if (!r.isSuccessful) throw ApiFailure(r.code,error(r))
             val text = r.body?.string() ?: throw IOException("Leere Antwort")
