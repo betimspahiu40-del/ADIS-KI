@@ -314,6 +314,12 @@ final class AndroidProjects {
         return freezeUiCheck(check);
     }
 
+    static boolean emptyModelCheck(Object value){
+        if(!(value instanceof Map<?,?> check))return false;
+        if(check.isEmpty())return true;
+        return check.keySet().equals(Set.of("steps"))&&check.get("steps") instanceof List<?> steps&&steps.isEmpty();
+    }
+
     private static Map<String,Object> freezeUiCheck(Map<String,Object> check){
         if(check.isEmpty())return Map.of();
         if(!check.containsKey("steps"))return freezeUiStep(check);

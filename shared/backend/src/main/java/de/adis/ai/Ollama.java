@@ -281,10 +281,10 @@ public final class Ollama {
         if(model.toLowerCase(Locale.ROOT).startsWith("qwen3"))body.put("think",Json.bool(settings,"reasoningEnabled",false));
         if(Json.bool(settings,"agentUnbounded",false))Json.map(body.get("options")).put("num_predict",-1);
         if(Json.bool(settings,"agentUnbounded",false)&&!settings.containsKey("desktopReasoning")&&Json.bool(settings,"reasoningEnabled",false)&&!providerMessages.isEmpty()&&"system".equals(Json.map(providerMessages.get(0)).get("role"))){var first=new LinkedHashMap<>(Json.map(providerMessages.get(0)));first.put("content",Json.str(first,"content","")+"\nArbeitsprofil: Prüfe Plan, Voraussetzungen und Fehlerfälle besonders gründlich. Arbeite in überprüfbaren Teilaufgaben und kontrolliere echte Werkzeugergebnisse.");providerMessages.set(0,first);}
-        if(settings.containsKey("desktopReasoning")){
+        if(settings.containsKey("desktopReasoning")||"ultra".equals(settings.get("reasoningLevel"))&&!LocalAdisModel.matches(model)){
             Map<String,Object> metadata=thinkingMetadata.get(model);
             if(metadata==null){try{metadata=Json.map(request("POST","/api/show",Json.obj("model",model)));}catch(IOException e){metadata=Json.obj();}thinkingMetadata.put(model,metadata);}
-            var profile=DesktopReasoning.profile(model,DesktopReasoning.validate(settings.get("desktopReasoning")),metadata);
+            var profile=DesktopReasoning.profile(model,DesktopReasoning.validate(settings.getOrDefault("desktopReasoning",settings.get("reasoningLevel"))),metadata);
             if(profile.get("nativeThink")!=null)body.put("think",profile.get("nativeThink"));
             Json.map(body.get("options")).put("num_predict",profile.get("maxOutputTokens"));
             String instruction=Json.str(profile,"instruction","");
@@ -295,6 +295,8 @@ public final class Ollama {
         if(Json.bool(settings,"desktopStructuredDirect",false))body.put("think",false);
         if(Json.bool(settings,"agentUnbounded",false)&&Json.bool(settings,"desktopDirectOutput",false))body.put("think",false);
         if(model.toLowerCase(Locale.ROOT).startsWith("qwen3")&&("light".equals(settings.get("reasoningLevel"))||!"normal".equals(Json.str(settings,"speedMode","normal"))))body.put("think",false);
+        if(settings.get("_planningTokens") instanceof Integer tokens && tokens>0 && tokens<=600)
+            Json.map(body.get("options")).put("num_predict",tokens);
         return body;
     }
     private Map<String,Object> nativeChat(String model,List<Object> messages,Map<String,Object> settings,List<Object> tools,

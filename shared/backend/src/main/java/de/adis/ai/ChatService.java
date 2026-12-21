@@ -83,7 +83,16 @@ public final class ChatService {
         if(projectTask&&(freshAndroid||!projectIds.isEmpty()))scopeProjectTools(definitions);
         if(!repairProjectId.isBlank())definitions.replaceAll(value->{var copy=Json.map(Json.read(Json.write(value)));var fn=Json.map(copy.get("function"));if(Json.str(fn,"name","").startsWith("android_project_")){var properties=Json.map(Json.map(fn.get("parameters")).get("properties"));if(properties.containsKey("projectId"))properties.put("projectId",Json.obj("type","string","enum",List.of(repairProjectId)));}return copy;});
         if(desktop){definitions.removeIf(d->{String n=Json.str(Json.map(Json.map(d).get("function")),"name","");return !DESKTOP_SHARED_TOOLS.contains(n);});if(mcpTask){definitions.addAll(DesktopBridge.mcpDefinitions());messages.add(1,Json.obj("role","system","content","Für diese MCP-Aufgabe verwende mcp_list, mcp_connect und mcp_describe. Nach dem Beschreiben wird die echte Funktion unter executableFunction angeboten; rufe diese direkt mit ihren Argumenten auf. Verwende Werkzeuge für tatsächliche Ergebnisse und bestätige nur deren Rückgaben."));}else definitions.add(DesktopBridge.definition());}
+        boolean localApk=desktop&&!mcpTask&&androidMention&&DesktopBridge.fileTask(request);
         boolean desktopFileTask=desktop&&!mcpTask&&LocalAdisModel.matches(model)&&DesktopBridge.fileTask(request);
+        if(localApk){
+            definitions.add(DesktopBridge.buildApkDefinition());
+            messages.add(1,Json.obj("role","system","content","Baue diese APK im bereits freigegebenen Laptop-Projekt. "
+                +"Nutze relative Pfade und einen neuen Unterordner für die App, falls dort schon andere Projekte liegen. "
+                +"Schreibe AndroidManifest.xml, src/<paketpfad>/MainActivity.java und optionale res-Dateien. "
+                +"Verwende native Android-Java-APIs und eine vollständig bedienbare Hauptfunktion, ohne Gradle-Download. "
+                +"Rufe desktop_build_apk mit dem relativen Projektordner auf. Erst der verifizierte APK-Pfad belegt den Build."));
+        }
         if(desktopFileTask){
             definitions.add(0,DesktopBridge.writeFilesDefinition());
             definitions.add(1,DesktopBridge.readFileDefinition());
@@ -170,6 +179,24 @@ public final class ChatService {
             String testFailure=SandboxRecovery.androidTestContext(Json.list(settings.get("_contextHistory")),currentProject);
             if(!testFailure.isEmpty())messages.add(Json.obj("role","user","contextContinuation",true,"content",testFailure));
         }
+        boolean agentsEnabled=repairProjectId.isBlank()&&uiVerification==null&&!mcpTask
+            &&(desktopFileTask||projectTask||localApk||requestLower.matches("(?s).*(sub.?agent|teilaufgaben|parallel.*prüf).*"));
+        if(agentsEnabled){
+            definitions.addAll(ChatAgents.definitions());
+            messages.add(1,Json.obj("role","system","content","Bei größeren Projektaufträgen kannst du "
+                +"eine unabhängige Design- oder Testfrage mit spawn_agent delegieren. Verwende wait_agent "
+                +"oder list_agents, um das wirkliche Ergebnis zu lesen. Du setzt die Änderungen selbst mit "
+                +"deinen freigegebenen Werkzeugen um. Gib keine Zugangsdaten an Sub-Agenten weiter."));
+        }
+        boolean computerTools=desktop&&!mcpTask&&(uiVerification!=null||requestLower.matches(
+            "(?s).*(computer.?use|maus|mouse|bildschirm|screenshot|sichtbare fenster|desktop steuern).*"));
+        if(computerTools && (uiVerification==null||!uiVerification.paint()))definitions.addAll(DesktopComputerTools.definitions());
+        String localApkPath="";
+        int localApkReminder=0;
+        try(var subAgents=new ChatAgents(model,ollama,config,cancelled)){
+        boolean explicitWorker=agentsEnabled&&requestLower.matches("(?s).*(sub.?agent|teilaufgaben|parallel.*prüf).*");
+        if(explicitWorker||LocalAdisModel.matches(model)&&uiVerification==null&&!mcpTask)
+            UltraPlanning.prepare(subAgents,request,desktop,messages,config,explicitWorker,events,cancelled,workSteps);
         for(long step=0;;step++){
             if(cancelled.get())throw new CancellationException();
             if(projectTask || desktopFileTask || uiVerification!=null || step>0)events.accept(Json.obj("activity",
@@ -290,6 +317,18 @@ public final class ChatService {
                 }
                 status="failed";text.append("Das angeforderte Plugin hat keinen erfolgreichen Werkzeugaufruf bestätigt.");
             }
+            if(calls.isEmpty()&&localApk&&localApkPath.isBlank()){
+                if(localApkReminder++<2){
+                    text.setLength(0);
+                    messages.add(Json.obj("role","user","contextContinuation",true,"content","Die angeforderte APK "
+                        +"ist noch nicht bestätigt. Arbeite im ausgewählten Projekt weiter. Lege fehlende Quellen "
+                        +"im Projekt an oder behebe den konkreten Build-Fehler und rufe desktop_build_apk auf."));
+                    continue;
+                }
+                status="failed";
+                text.setLength(0);
+                text.append("Der lokale APK-Build ist noch nicht bestätigt. Die ausgeführten Schritte stehen im Verlauf.");
+            }
             if(calls.isEmpty())break;
             if(calls.size()>8)throw new IllegalArgumentException("Zu viele Werkzeuge in einem Modellschritt");
             var screenshots=new ArrayList<Object>();
@@ -308,6 +347,16 @@ public final class ChatService {
                         (Set.of("android_project_read","android_project_patch","android_project_write_batch","android_project_prepare_build").contains(name)&&
                         !projectIds.contains(Json.str(Json.map(function.get("arguments")),"projectId","")))))
                     throw new IllegalArgumentException("Für diesen neuen Android-Auftrag android_project_create verwenden und nur dessen neue Projekt-ID bearbeiten.");
+                if(DesktopComputerTools.has(name)){
+                    if(!computerTools||uiVerification!=null&&uiVerification.paint())throw new SecurityException("Computer-Werkzeug für diesen Auftrag nicht freigegeben");
+                    function=Json.obj("name","desktop_tool","arguments",DesktopComputerTools.request(name,function.get("arguments")));
+                    name="desktop_tool";
+                }
+                if(DesktopBridge.BUILD_APK.equals(name)){
+                    if(!localApk)throw new SecurityException("Lokaler Android-Build gehört nicht zu diesem Auftrag");
+                    function=Json.obj("name","desktop_tool","arguments",DesktopBridge.buildApkRequest(function.get("arguments")));
+                    name="desktop_tool";
+                }
                 if(desktop&&mcpTools.get(name)!=null){function=mcpTools.request(name,function.get("arguments"));name="desktop_tool";}
                 if(uiVerification!=null&&uiVerification.paint()&&Set.of("paint_stroke","paint_frame").contains(name)){
                     boolean stroke=name.equals("paint_stroke");
@@ -328,7 +377,12 @@ public final class ChatService {
                     ToolRegistry.validate(Json.map(offered.get("parameters")),function.get("arguments"),0);
                     function=Json.obj("name","desktop_tool","arguments",Json.obj("action",DesktopBridge.mcpAction(name),"arguments",function.get("arguments")));name="desktop_tool";
                 }
-                    if(name.equals("desktop_tool")&&desktop){
+                    if(ChatAgents.has(name)){
+                        if(!agentsEnabled)throw new SecurityException("Sub-Agent gehört nicht zu diesem Auftrag");
+                        operation=workStep("Sub-Agent · "+name);
+                        events.accept(Json.obj("workStep",new LinkedHashMap<>(operation)));
+                        result=subAgents.execute(name,function.get("arguments"));
+                    }else if(name.equals("desktop_tool")&&desktop){
                         var scoped=DesktopBridge.scopeFileRequest(Json.map(function.get("arguments")),Json.str(config,"_desktopWorkspacePath",""));
                         var args=desktopFileTask?desktopRevisions.bind(scoped):scoped;
                         String action=Json.str(args,"action","");
@@ -341,6 +395,7 @@ public final class ChatService {
                             String desktopLabel=switch(action){
                                 case "directory.list","file.read","file.search"->"Projektdateien prüfen";
                                 case "file.write","file.writeBatch"->"Projektdateien schreiben";
+                                case "android.localBuild"->"APK auf dem Laptop bauen";
                                 case "mouse.move"->"Maus bewegen";
                                 case "mouse.drag"->"Maus ziehen";
                                 case "screenshot.capture"->"Freigegebenes Fenster lesen";
@@ -359,7 +414,8 @@ public final class ChatService {
                             case "file.write","file.writeBatch"->"Ich speichere die Projektdateien …";
                             default->"Ich verwende das passende Desktop-Werkzeug …";
                         }));
-                        String signature=(action.equals("shell.exec")||action.equals("mcp.call"))?Json.write(args):"";
+                        String signature=Set.of("shell.exec","mcp.call","file.write","file.writeBatch","android.localBuild").contains(action)
+                            ?Integer.toHexString(Json.write(args).hashCode()):"";
                         if(action.equals("shell.exec")){
                             var input=Json.map(args.get("arguments"));
                             shellStep=Json.obj("id",Store.id(),"label","Desktop-Skript","phase","requested",
@@ -371,6 +427,15 @@ public final class ChatService {
                         else if(uiVerification!=null&&!uiVerification.maySend(action,Json.map(args.get("arguments"))))
                             resultMap=Json.obj("ok",false,"output",uiVerification.failure());
                         else resultMap=desktops.execute(desktopSession,owner,args,cancelled);
+                        if(action.equals("android.localBuild")&&Json.bool(resultMap,"ok",false)){
+                            var payload=DesktopIntent.payload(resultMap);
+                            boolean verified=Json.bool(payload,"signatureVerified",false)
+                                &&"windows-host".equals(payload.get("executionTarget"))&&Json.str(payload,"path","").endsWith(".apk")
+                                &&Json.str(payload,"sha256","").matches("(?i)[a-f0-9]{64}");
+                            if(verified)localApkPath=Json.str(payload,"path","");
+                        }
+                        if(!signature.isEmpty()&&!Json.bool(resultMap,"ok",false)&&!action.equals("android.localBuild"))
+                            failedScript=signature;
                         if(desktopFileTask)desktopRevisions.observe(args,resultMap);
                         if(operation!=null&&Json.bool(resultMap,"ok",false)&&Set.of("file.write","file.writeBatch").contains(action)){
                             var input=Json.map(args.get("arguments"));
@@ -455,6 +520,12 @@ public final class ChatService {
                             var retryArguments=new LinkedHashMap<>(Json.map(argsForExecution));
                             retryArguments.put("uiCheck",approvedCheck);
                             argsForExecution=retryArguments;
+                        }else if(name.equals("android_project_prepare_build")
+                                &&AndroidProjects.emptyModelCheck(Json.map(argsForExecution).get("uiCheck"))){
+                            var retryArguments=new LinkedHashMap<>(Json.map(argsForExecution));
+                            retryArguments.remove("uiCheck");
+                            argsForExecution=retryArguments;
+                            events.accept(Json.obj("activity","APK-Build wird vorbereitet. Der Modellvorschlag enthält keinen Bedienschritt."));
                         }
                         if(name.equals("android_project_patch")||name.equals("android_project_write_batch"))
                             argsForExecution=Ollama.bindProjectArguments(name,Json.map(argsForExecution),projectRevisions);
@@ -555,6 +626,8 @@ public final class ChatService {
             else if(!text.isEmpty())append(text,events,"\n\n");
         }
         if((projectTask||verifyShell||verifyMcp||uiVerification!=null)&&!text.isEmpty())events.accept(Json.obj("delta",text.toString()));
+        if(!localApkPath.isBlank()&&!text.toString().contains(localApkPath))
+            append(text,events,"\n\nSignierte APK im Projekt: "+localApkPath);
         if(text.isEmpty())append(text,events,!artifacts.isEmpty()?"Die Dateien wurden erstellt und angehängt.":!approvals.isEmpty()?"Das Windows-Skript ist vorbereitet. Bitte prüfe und bestätige die Ausführung.":"Keine Textantwort erhalten.");
         if(!artifacts.isEmpty()&&!text.toString().contains("Dateien: "+String.join(", ",artifacts.keySet())))append(text,events,"\n\nDateien: "+String.join(", ",artifacts.keySet())+". Du findest sie auch unter Dateien.");
         var result=Json.obj("role","assistant","content",text.toString(),"status",status,"artifacts",new ArrayList<>(artifacts.values()),"approvals",approvals,"sources",new ArrayList<>(sources.values()));
@@ -564,6 +637,7 @@ public final class ChatService {
         if(modelSummaryMissing)result.put("modelSummaryMissing",true);
         for(String key:List.of("eval_count","eval_duration","total_duration"))if(last.containsKey(key))result.put(key,last.get(key));
         events.accept(Json.obj("activity",""));return result;
+        }
     }
     private static Map<String,Object> uiFailure(String message,ContextWindow context,Consumer<Map<String,Object>> events){
         events.accept(Json.obj("activity",""));

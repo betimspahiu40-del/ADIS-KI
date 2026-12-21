@@ -64,7 +64,7 @@ class AppModel internal constructor(
     private var restoring by mutableStateOf(false)
     private var refusedBootstrap = false
     private var nextPairAttempt = 0L
-    private var recoverySavedFor: Connection? = null
+    private var recoverySavedFor by mutableStateOf<Connection?>(null)
     private var legacyDevice: Api? = null
     private var legacyMaster: Api? = null
     private var restoreJob: Job? = null
@@ -101,12 +101,14 @@ class AppModel internal constructor(
         override fun onLost(network:Network) = networkChanged()
     }
     val connectionLocked: Boolean get() = connection.token.isNotBlank()
+    val recoveryVerified: Boolean get() = connectionLocked && recoverySavedFor == connection
     val automaticPairingAvailable: Boolean get() = bootstrap != null || restoring
     val remoteAccessPrepared:Boolean get()=bootstrap?.optString("remoteAccess")=="tailscale"
     val remoteSetupPending:Boolean get()=remoteAccessPrepared&&bootstrap?.optBoolean("remoteConfigured",false)!=true
     private fun bootstrapUrls():List<String> = bootstrap?.let{setup->setup.optJSONArray("urls")?.let{a->(0 until a.length()).map{a.getString(it)}}?:listOf(setup.optString("url"))}?:emptyList()
     private fun vpnActive():Boolean=try{connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}catch(_:Exception){false}
     fun networkResume(){
+        if (!foreground && !connectionLocked) retryRestoreAt = 0L
         foreground=true
         if(!networkRegistered)try{connectivity.registerDefaultNetworkCallback(networkCallback);networkRegistered=true}catch(_:Exception){}
         if(state.connected)viewModelScope.launch{if(!state.preparingMedia&&!state.streaming)checkConnectionHealth()}else connectAutomatically(true)
@@ -148,12 +150,12 @@ class AppModel internal constructor(
 
     private fun restoreConnection() {
         if (restoreJob?.isActive == true || connectionLocked || connectionJob?.isActive == true ||
-                restoreAttempts >= 3 || SystemClock.elapsedRealtime() < retryRestoreAt) return
-        restoreAttempts++
-        retryRestoreAt = SystemClock.elapsedRealtime() + if (restoreAttempts == 1) 3_000L else 30_000L
+                SystemClock.elapsedRealtime() < retryRestoreAt) return
+        val first = restoreAttempts == 0
+        retryRestoreAt = SystemClock.elapsedRealtime() + ConnectionPolicy.retryDelay(restoreAttempts)
+        restoreAttempts = (restoreAttempts + 1).coerceAtMost(3)
         // Only the first lookup owns the UI. Transient Play Services failures
         // can be retried without hiding manual setup or resetting an active form.
-        val first = restoreAttempts == 1
         if (first) {
             restoring = true
             state = state.copy(loading=true, status=ui("Verbindung wird wiederhergestellt …"))
@@ -287,7 +289,7 @@ class AppModel internal constructor(
         if (restoring) return
         if (!connectionLocked && (refusedBootstrap || SystemClock.elapsedRealtime() < nextPairAttempt ||
                 (connection.url.isBlank() && bootstrap == null))) {
-            if (quiet && foreground && !state.loading) restoreConnection()
+            if (foreground && !state.loading) restoreConnection()
             return
         }
         lastConnectAttempt=SystemClock.elapsedRealtime()

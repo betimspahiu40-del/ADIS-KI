@@ -117,6 +117,12 @@ private enum class SettingsSection(val title:String,val detail:String,val icon:I
                 OutlinedButton(onClick={try{val intent=appContext.packageManager.getLaunchIntentForPackage("com.tailscale.ipn")?:Intent(Intent.ACTION_VIEW,Uri.parse("https://tailscale.com/download/android"));appContext.startActivity(intent)}catch(_:Exception){model.notice(ui("Tailscale auf dem Handy installieren und verbinden."))}}){Text(ui("Tailscale öffnen / installieren"))}
             }
             if(model.connectionLocked)Text(ui("Verbindung geschützt · automatische Wiederverbindung"),fontSize=13.sp,color=c.onSurfaceVariant)
+            if(s.connected && model.connectionLocked){
+                Text(if(model.recoveryVerified)ui("Lokale Verbindungssicherung bestätigt") else ui("Verbindungssicherung noch unbestätigt"),
+                    fontSize=12.sp,color=if(model.recoveryVerified)c.primary else c.onSurfaceVariant)
+                Text(ui("Für die Neuinstallation derselben APK-Variante muss die Android-Sicherung aktiv sein."),
+                    fontSize=12.sp,color=c.onSurfaceVariant)
+            }
             if(!s.connected && !s.loading && !model.connectionLocked && !model.automaticPairingAvailable)BackendQrButton(model)
             if(!model.connectionLocked&&!model.automaticPairingAvailable){
             TextButton(onClick={connectionOpen=!connectionOpen}){Text(if(connectionOpen)ui("Verbindungsdaten ausblenden") else ui("Verbindungsdaten"))}

@@ -1,7 +1,7 @@
 {
   "name": "adis-ki-desktop",
   "productName": "ADIS KI Desktop",
-  "version": "0.6.10",
+  "version": "0.6.11",
   "private": true,
   "type": "module",
   "description": "ADIS Coding Workspace for Windows with a local Rust runner and the shared ADIS backend",

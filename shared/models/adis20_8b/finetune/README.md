@@ -55,6 +55,39 @@ tatsächlichen `adapter_model.safetensors` belegt. Laufberichte allein ersetzen
 die Gewichtsdateien nicht. Die bisher installierten Ollama-Modelle bleiben
 separate Modelle; diese Routine verwendet weder `ollama pull` noch `ollama create`.
 
+## Wöchentliche Modellwartung unter Windows
+
+Starte im ADIS-KI-Projektordner mit Python 3.11 und Pillow:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Model-Maintenance.ps1 -Mode RunNow
+```
+
+`-Mode Status` zeigt den nächsten Lauf und das jüngste Ergebnis. In der
+Windows-Aufgabenplanung ist dieselbe Aktion über **Ausführen** bei
+`ADIS-KI-Model-Maintenance-…` verfügbar. Mit
+`-Mode Enable -FirstRun (Get-Date).AddDays(1)` legst du den ersten Termin
+fest. Windows wiederholt ihn alle sieben Tage in deinem Benutzerkonto.
+`-Mode Disable` hält die Wiederholung an. Der Rechner muss angemeldet sein
+und genügend Speicher haben. `-Mode Check` prüft die Trainingsvoraussetzungen
+ohne Modellstart.
+
+Die Wartung prüft die angemeldete ADIS-Modellversion mit sechs lokalen
+Aufgaben zu Text, Bildern und Werkzeugen. Ergebnisse stehen unter
+`.data/model-maintenance`. Die Aufgaben verwenden synthetische Beispiele.
+Trainingsdialoge, private Dateien und Zugangsdaten gelangen nicht in diese
+Läufe.
+
+Das 8B-Nachtraining braucht ein CUDA-Gerät mit mindestens 14 GiB freiem
+Grafikspeicher und die bereits lokal installierte Unsloth-Umgebung mit
+dem gepinnten Basis-Checkpoint. Verwende dafür `-PythonPath` mit der
+passenden lokalen `python.exe`. Sind die Voraussetzungen erfüllt, trainiert
+die Wartung neue Adaptergewichte aus dem aktuellen geprüften Adapter.
+Jeder Kandidat erhält einen Bericht zu Gewichtsänderungen, Trainingsschritten
+und separaten Prüffällen. Die installierte Version bleibt aktiv. Bei einer
+unveränderten Trainingsbasis und unveränderten Daten überspringt die Wartung
+einen bereits ausgewerteten Kandidaten.
+
 Quellen: [Qwen3-VL-8B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct),
 [Unsloth Qwen3-VL](https://unsloth.ai/docs/models/tutorials/qwen3-how-to-run-and-fine-tune/qwen3-vl-how-to-run-and-fine-tune),
 [GGUF-Export](https://unsloth.ai/docs/basics/inference-and-deployment/saving-to-gguf),

@@ -146,12 +146,13 @@ public final class Server implements AutoCloseable {
             x.sendResponseHeaders(200,wave.length);x.getResponseBody().write(wave);return;
         }
         if(method.equals("POST")&&path.equals("/api/v1/shutdown")){
+            requireMaster(x);
             send(x,200,Json.obj("stopping",true));scheduler.schedule(this::close,300,TimeUnit.MILLISECONDS);return;
         }
         if(method.equals("GET")&&path.equals("/api/v1/health")){
             boolean ready;try{ollama.request("GET","/api/version",null);ready=true;}catch(Exception e){ready=false;}
             boolean pairedDevice=x instanceof HttpsExchange&&!MessageDigest.isEqual(token,x.getRequestHeaders().getFirst("Authorization").substring(7).getBytes(StandardCharsets.UTF_8));
-            send(x,200,Json.obj("name","ADIS KI","version","0.1.19","pairedDevice",pairedDevice,"responseRecovery",true,"localWebUrl",browserHttp==null?"":"http://localhost:"+browserHttp.getAddress().getPort(),"contextCapacity",Json.integer(settings(),"num_ctx",4096),"preferredModel",Json.str(settings(),"model",""),"storage","ready","ollama",ready,"tls",http instanceof HttpsServer,"activeStreams",streams.size(),"sandbox",sandbox.isEnabled()?"enabled":"disabled","sandboxMemoryMiB",Sandbox.MEMORY_MIB,"windowsSandboxMemoryMiB",WindowsSandboxRunner.MEMORY_MIB,"workspaceLimitBytes",FileService.WORKSPACE_LIMIT));return;
+            send(x,200,Json.obj("name","ADIS KI","version",Main.VERSION,"pairedDevice",pairedDevice,"responseRecovery",true,"localWebUrl",browserHttp==null?"":"http://localhost:"+browserHttp.getAddress().getPort(),"contextCapacity",Json.integer(settings(),"num_ctx",4096),"preferredModel",Json.str(settings(),"model",""),"storage","ready","ollama",ready,"tls",http instanceof HttpsServer,"activeStreams",streams.size(),"sandbox",sandbox.isEnabled()?"enabled":"disabled","sandboxMemoryMiB",Sandbox.MEMORY_MIB,"windowsSandboxMemoryMiB",WindowsSandboxRunner.MEMORY_MIB,"workspaceLimitBytes",FileService.WORKSPACE_LIMIT));return;
         }
         if(path.equals("/api/v1/device/session")&&method.equals("POST")){send(x,201,devices.open(required(body(x,4096),"sessionId",36),deviceOwner(x)));return;}
         if(path.equals("/api/v1/device/session")&&method.equals("GET")){send(x,200,devices.ownSessions(deviceOwner(x)));return;}

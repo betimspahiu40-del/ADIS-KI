@@ -177,7 +177,13 @@ def main():
     parser.add_argument("--data", required=True)
     parser.add_argument("--adapter-only", action="store_true", help="Save and validate own weights before starting a separate export")
     parser.add_argument("--resume-checkpoint", help="Resume only an authenticated checkpoint created by this training pipeline")
+    parser.add_argument("--initial-adapter", type=Path, help="Continue from an existing, verified ADIS adapter")
+    parser.add_argument("--offline", action="store_true", help="Require the pinned model to be cached locally")
     args = parser.parse_args()
+    if args.initial_adapter and args.resume_checkpoint:
+        parser.error("Choose either an initial adapter or a training checkpoint")
+    if args.offline:
+        os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     config = json.loads((HERE / "config.json").read_text(encoding="utf-8-sig"))
     root, output = Path(args.data).resolve(), Path(args.output).resolve()
     if output.exists() and any(output.iterdir()):
@@ -198,11 +204,15 @@ def main():
     print("ADIS_LOADING_PINNED_8B", config["runtimeBase"], config["runtimeRevision"], flush=True)
     model, processor = FastVisionModel.from_pretrained(
         config["runtimeBase"], revision=config["runtimeRevision"], load_in_4bit=True,
-        use_gradient_checkpointing="unsloth", trust_remote_code=False, use_safetensors=True)
+        use_gradient_checkpointing="unsloth", trust_remote_code=False, use_safetensors=True,
+        **({"local_files_only": True} if args.offline else {}))
     model = FastVisionModel.get_peft_model(model, finetune_vision_layers=True,
         finetune_language_layers=True, finetune_attention_modules=True, finetune_mlp_modules=True,
         r=config["rank"], lora_alpha=config["rank"], lora_dropout=0,
         bias="none", random_state=config["seed"])
+    starting_adapter = None
+    if args.initial_adapter:
+        starting_adapter = load_initial_adapter(model, args.initial_adapter.resolve(), config)
     # Validate every assistant mask before the first optimizer step.
     lengths = [encode(processor, row, root, config["maxLength"])["input_ids"].shape[-1] for row in train + evaluation]
     print("ADIS_DATA_MASKS_VALID", len(lengths), "maxTokens", max(lengths), flush=True)
@@ -252,7 +262,7 @@ def main():
     before_scored = [row for row in baseline if row["passed"] is not None]
     after_scored = [row for row in after_generations if row["passed"] is not None]
     before_correct, after_correct = sum(x["passed"] for x in before_scored), sum(x["passed"] for x in after_scored)
-    manifest = {"status": "trained-adapter", "fromScratch": False,
+    manifest = {"status": "trained-adapter", "fromScratch": False, "initialAdapterSha256": starting_adapter,
         "upstreamModel": config["upstreamModel"], "upstreamRevision": config["upstreamRevision"],
         "quantizedRuntimeBase": config["runtimeBase"], "runtimeRevision": config["runtimeRevision"],
         "baseLicense": config["baseLicense"], "name": config["name"], "optimizerSteps": trainer.state.global_step,
@@ -293,6 +303,33 @@ def main():
     from finalize_export import finish
     exported = finish(output)
     print("ADIS_GGUF_EXPORT_COMPLETE", json.dumps(exported), flush=True)
+
+
+def load_initial_adapter(model, adapter, config):
+    """Load the saved ADIS tensors without creating a second set of LoRA layers."""
+    import torch
+    from peft import get_peft_model_state_dict, set_peft_model_state_dict
+    from safetensors.torch import load_file
+
+    manifest = json.loads((adapter.parent / "training_manifest.json").read_text(encoding="utf-8-sig"))
+    weights = adapter / "adapter_model.safetensors"
+    weight_hash = digest(weights)
+    if (manifest.get("status") != "trained-adapter" or not manifest.get("domainQualityGatePassed")
+            or manifest.get("adapterSha256") != weight_hash
+            or any(manifest.get(key) != config[key] for key in ("upstreamModel", "upstreamRevision", "runtimeRevision"))):
+        raise ValueError("Initial adapter does not match the verified ADIS training recipe")
+    supplied = load_file(str(weights), device="cpu")
+    expected = get_peft_model_state_dict(model)
+    if (set(supplied) != set(expected) or sum(tensor.numel() for tensor in supplied.values()) != manifest["trainableParameters"]
+            or any(value.shape != expected[key].shape for key, value in supplied.items())):
+        raise ValueError("Initial adapter tensors do not match the ADIS recipe")
+    result = set_peft_model_state_dict(model, supplied)
+    if result.unexpected_keys:
+        raise ValueError("Some ADIS adapter tensors could not be loaded")
+    restored = get_peft_model_state_dict(model)
+    if any(not torch.equal(restored[key].detach().cpu(), value.to(restored[key].dtype)) for key, value in supplied.items()):
+        raise ValueError("Loaded tensors differ from the verified ADIS adapter")
+    return weight_hash
 
 
 if __name__ == "__main__":

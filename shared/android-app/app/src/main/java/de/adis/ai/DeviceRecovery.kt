@@ -66,7 +66,9 @@ internal class DeviceRecovery(private val context: Context) : DeviceBackup {
     private val client by lazy { Blockstore.getClient(context.applicationContext) }
 
     private suspend fun <T> safely(start: () -> Task<T>): T? = try {
-        withTimeoutOrNull(4500L) {
+        // Play Services may start on the first request after a reinstall.
+        // A short network-style timeout used to discard valid late replies.
+        withTimeoutOrNull(12_000L) {
             suspendCancellableCoroutine<T?> { continuation ->
                 start().addOnCompleteListener { completed ->
                     if (continuation.isActive) continuation.resume(if (completed.isSuccessful) completed.result else null)
@@ -85,9 +87,10 @@ internal class DeviceRecovery(private val context: Context) : DeviceBackup {
     /** The caller must first verify that the backend recognizes this credential as a device session. */
     override suspend fun save(connection: Connection): Boolean {
         val record = RecoveryRecord.encode(connection) ?: return false
-        return safely {
+        val stored = safely {
             client.storeBytes(StoreBytesData.Builder().setKey(key).setBytes(record)
                 .setShouldBackupToCloud(false).build())
         } == record.size
+        return stored && restore() == connection
     }
 }

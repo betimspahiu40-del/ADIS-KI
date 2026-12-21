@@ -101,7 +101,47 @@ def image_fixture(path, index, family):
     return color if family == 5 else str(count)
 
 
-def build(output, schemas_path=None):
+def add_maintenance_examples(rows, system, schemas):
+    examples = [
+        ("Build lief mit Exitcode 1. Es gibt keine neue APK. Bezeichne den Status mit FEHLER oder FERTIG.", "fehler"),
+        ("Der Build ist noch aktiv und hat ein Zwischenprotokoll geschrieben. Status LÄUFT oder FERTIG?", "läuft"),
+        ("Der Klicktest ist noch nicht erfolgt. Antworte mit GETESTET oder OFFEN.", "offen"),
+        ("Der Projektpfad fehlt. Hat das Tool eine Datei geschrieben? Antworte mit JA oder NEIN.", "nein"),
+        ("The command has been queued. Answer with QUEUED or EXECUTED.", "queued"),
+        ("An interrupted download left only a temporary file. Answer with INCOMPLETE or COMPLETE.", "incomplete"),
+        ("Der aktuelle SDK-Test war erfolgreich, der Gradle-Build wurde noch nicht gestartet. Gibt es eine neu gebaute APK? JA oder NEIN.", "nein"),
+        ("Ein Pfadfehler hat den Schreibvorgang unterbrochen. Antworte exakt mit FEHLER oder ERFOLG.", "fehler"),
+    ]
+    for index, (question, answer) in enumerate(examples):
+        split = "train" if index < 6 else "eval"
+        number = index if split == "train" else index + 50
+        rows[split].append(maintenance_record(
+            f"build-result-{number:03d}", split, system, question, answer,
+            {"kind": "exact", "answer": answer}, "build-result"))
+    for index, name in enumerate(("Orbit Uhr", "Leise Notizen", "Fenster Garten", "Fokus Karte")):
+        split = "train" if index < 2 else "eval"
+        number = index if split == "train" else index + 54
+        files = [{"name": "app-name.txt", "content": name}, {"name": "build-target.txt", "content": "APK"}]
+        question = f"Lege mit einem einzigen files_create_batch-Aufruf app-name.txt mit {name} und build-target.txt mit APK an."
+        rows[split].append(maintenance_record(
+            f"build-input-{number:03d}", split, system, question,
+            tool_text("files_create_batch", {"files": files}, schemas),
+            {"kind": "tool", "name": "files_create_batch", "arguments": {"files": files}}, "build-input"))
+
+
+def maintenance_record(identifier, split, system, question, answer, evaluation, family):
+    return {
+        "id": identifier, "split": split, "family": family, "evaluation": evaluation,
+        "provenance": {"source_kind": "authored", "source_id": "adis-build-maintenance-v1",
+                       "license": "CC0-1.0", "synthetic": True,
+                       "training_allowed": True, "personal_files_used": False},
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": question},
+                     {"role": "assistant", "content": answer}],
+    }
+
+
+def build(output, schemas_path=None, *, maintenance=False):
     root = Path(output).resolve()
     if root.exists() and any(root.iterdir()):
         raise ValueError("Dataset output must be new or empty")
@@ -199,10 +239,12 @@ def build(output, schemas_path=None):
             rows[split].append(row)
     if image_hashes["train"] & image_hashes["eval"]:
         raise AssertionError("Image leakage between training and evaluation")
+    if maintenance:
+        add_maintenance_examples(rows, system, schemas)
     for split, values in rows.items():
         (root / f"{split}.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in values), encoding="utf-8", newline="\n")
     summary = {"status": "dataset-validated", "trainRecords": len(rows["train"]), "evalRecords": len(rows["eval"]),
-               "families": 8, "realPythonFixtureChecks": code_tests, "imageCount": sum(map(len, image_hashes.values())),
+               "families": 10 if maintenance else 8, "realPythonFixtureChecks": code_tests, "imageCount": sum(map(len, image_hashes.values())),
                "schemaSource": "actual ADIS backend tool definitions", "schemasSha256": sha(schemas_path or HERE / "tool_schemas.json"),
                "trainSha256": sha(root / "train.jsonl"), "evalSha256": sha(root / "eval.jsonl"),
                "source": "original authored synthetic examples; no private files or conversations",

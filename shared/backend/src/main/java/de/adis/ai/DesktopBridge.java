@@ -8,8 +8,23 @@ public final class DesktopBridge {
     private record Command(String id,Map<String,Object> args,CompletableFuture<Map<String,Object>> result){}
     private static final class Session {final String owner;final long expires=System.currentTimeMillis()+8*60*60_000;volatile long seen=System.currentTimeMillis();volatile Command pending;Session(String owner){this.owner=owner;}}
     private final Map<String,Session> sessions=new ConcurrentHashMap<>();
-    public static final Set<String> TOOLS=Set.of("directory.create","directory.list","workspace.open","file.read","file.search","file.write","file.writeBatch","file.move","file.delete","git.status","git.diff","shell.exec","doctor","app.list","app.open","ui.inspect","mouse.click","mouse.move","mouse.scroll","mouse.drag","keyboard.type","keyboard.shortcut","window.focus","plugin.status","plugin.enable","computer.sources","computer.start","computer.share","computer.movePointer","computer.clickStart","computer.stop","screenshot.capture","mcp.catalog","mcp.list","mcp.discover","mcp.import","mcp.connect","mcp.describe","mcp.call","mcp.resource","mcp.prompt");
+    public static final Set<String> TOOLS=Set.of("directory.create","directory.list","workspace.open","file.read","file.search","file.write","file.writeBatch","file.move","file.delete","git.status","git.diff","shell.exec","doctor","app.list","app.open","ui.inspect","mouse.click","mouse.move","mouse.scroll","mouse.drag","keyboard.type","keyboard.shortcut","window.focus","windows.list","android.localBuild","plugin.status","plugin.enable","computer.sources","computer.start","computer.share","computer.movePointer","computer.clickStart","computer.stop","screenshot.capture","mcp.catalog","mcp.list","mcp.discover","mcp.import","mcp.connect","mcp.describe","mcp.call","mcp.resource","mcp.prompt");
+    static final String BUILD_APK="desktop_build_apk";
     static final String WRITE_FILES="desktop_write_files";
+    static Map<String,Object> buildApkDefinition(){
+        var schema=Json.obj("type","object","properties",Json.obj("projectPath",Json.obj("type","string",
+                "description","Relativer vorhandener Projektordner. Weglassen für die Projektwurzel."),
+                "name",Json.obj("type","string","description","Kurzer Dateiname ohne Endung.")),
+                "required",List.of("name"),"additionalProperties",false);
+        return Json.obj("type","function","function",Json.obj("name",BUILD_APK,
+                "description","Baut und signiert ein fertiges natives Java-Android-Projekt auf dem Windows-Laptop. "
+                    +"Benötigt AndroidManifest.xml, src mit Java-Quellcode und optional res sowie assets. "
+                    +"Liefert den verifizierten relativen APK-Pfad.", "parameters",schema));
+    }
+    static Map<String,Object> buildApkRequest(Object input){
+        ToolRegistry.validate(Json.map(Json.map(buildApkDefinition().get("function")).get("parameters")),input,0);
+        return Json.obj("action","android.localBuild","arguments",input);
+    }
     static final String READ_FILE="desktop_read_file";
     private static final Pattern FILE_ACTION=Pattern.compile("(?iu)\\b(erstell\\w*|schreib\\w*|entwickel\\w*|implementier\\w*|bau\\w*|speicher\\w*|bearbeit\\w*|korrigier\\w*|reparier\\w*|änder\\w*|create|write|build|implement|edit|fix)\\b");
     private static final Pattern FILE_SUBJECT=Pattern.compile("(?iu)\\b(datei\\w*|app\\w*|webapp\\w*|website\\w*|programm\\w*|projekt\\w*|files?)\\b");

@@ -11,8 +11,8 @@ android {
         applicationId = "de.adis.ai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "0.1.28"
+        versionCode = 28
+        versionName = "0.1.29"
         resValue("string", "app_name", "ADIS KI")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -21,9 +21,11 @@ android {
             val recoveryQa = providers.gradleProperty("adisRecoveryQa").orNull == "true"
             val contextQa = providers.gradleProperty("adisContextQa").orNull == "true"
             val personal = providers.gradleProperty("adisPairingAssets").isPresent && !contextQa && !recoveryQa
+            val personalPackage = providers.gradleProperty("adisPersonalPackage").orNull == "standard"
             applicationIdSuffix = when {
                 recoveryQa -> ".debug.recoveryqa"
                 contextQa -> ".debug.contextqa"
+                personal && personalPackage -> null
                 else -> ".debug.fix"
             }
             // Keep the installed phone's package and signature, without enabling

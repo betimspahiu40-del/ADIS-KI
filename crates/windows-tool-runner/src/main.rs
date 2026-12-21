@@ -1,5 +1,5 @@
 mod computer;
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -64,7 +64,7 @@ fn validate_component(name: &str) -> Result<()> {
     let base = name.split('.').next().unwrap_or("").to_uppercase();
     ensure!(
         !name.ends_with(['.', ' '])
-            && !name.contains([':', '\0'])
+            && !name.contains([':', '\0', '<', '>', '"', '|', '?', '*'])
             && !name.chars().any(char::is_control)
             && !matches!(
                 base.as_str(),
@@ -96,34 +96,46 @@ fn validate_component(name: &str) -> Result<()> {
     ensure!(!protected(name), "Geschuetzter Ordner oder Geheimnisdatei");
     Ok(())
 }
-fn safe_path(root: &Path, relative: &str, existing: bool) -> Result<PathBuf> {
+fn checked_metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+    let m = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(!m.file_type().is_symlink(), "Verknuepfungen sind gesperrt");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(m.file_attributes() & 0x400 == 0, "Junction/Reparse Point ist gesperrt");
+    }
+    Ok(Some(m))
+}
+
+fn relative_parts(relative: &str) -> Result<Vec<&std::ffi::OsStr>> {
     ensure!(
         relative.len() < 2048 && !relative.contains([':', '\0']),
         "Ungueltiger Pfad"
     );
-    let mut path = root.to_path_buf();
+    let mut parts = Vec::new();
     for part in Path::new(relative).components() {
         match part {
             Component::Normal(p) => {
                 let name = p.to_string_lossy();
                 validate_component(&name)?;
-                path.push(p);
-                if path.exists() {
-                    let m = fs::symlink_metadata(&path)?;
-                    ensure!(!m.file_type().is_symlink(), "Verknuepfungen sind gesperrt");
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::fs::MetadataExt;
-                        ensure!(
-                            m.file_attributes() & 0x400 == 0,
-                            "Junction/Reparse Point ist gesperrt"
-                        );
-                    }
-                }
+                parts.push(p);
             }
             Component::CurDir => {}
             _ => bail!("Pfad verlaesst Workspace"),
         }
+    }
+    Ok(parts)
+}
+
+fn safe_path(root: &Path, relative: &str, existing: bool) -> Result<PathBuf> {
+    let mut path = root.to_path_buf();
+    for part in relative_parts(relative)? {
+        path.push(part);
+        checked_metadata(&path)?;
     }
     if existing {
         ensure!(
@@ -140,6 +152,83 @@ fn safe_path(root: &Path, relative: &str, existing: bool) -> Result<PathBuf> {
         );
     }
     Ok(path)
+}
+
+fn checked_directory(path: &Path, root: &Path) -> Result<()> {
+    if checked_metadata(path)?.is_none() {
+        match fs::create_dir(path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    ensure!(
+        checked_metadata(path)?.is_some_and(|metadata| metadata.is_dir())
+            && path.canonicalize()?.starts_with(root),
+        "Zielordner fehlt oder verlaesst Workspace"
+    );
+    Ok(())
+}
+
+/// Fully prevalidate the path, then create only missing ancestors in the workspace.
+fn create_file_parents(root: &Path, relative: &str) -> Result<PathBuf> {
+    let parts = relative_parts(relative)?;
+    let (filename, parents) = parts.split_last().ok_or_else(|| anyhow!("Dateiname fehlt"))?;
+    let mut path = root.to_path_buf();
+    for parent in parents {
+        path.push(parent);
+        checked_directory(&path, root)?;
+    }
+    path.push(filename);
+    checked_metadata(&path)?;
+    Ok(path)
+}
+
+fn write_project_file(root: &Path, args: &Value) -> Result<Value> {
+    let relative = text(args, "path")?;
+    let mut bytes = text(args, "content")?.as_bytes().to_vec();
+    ensure!(bytes.len() <= 1024 * 1024, "Schreibabschnitt maximal 1 MiB");
+    // An edit requires an existing parent and the hash of the old contents.
+    // Only a new file can create missing directories.
+    let path = if args["expectedHash"].is_null() {
+        create_file_parents(root, relative)
+    } else {
+        safe_path(root, relative, true)
+    }.with_context(|| format!("Projektpfad {relative}"))?;
+
+    let backup = if let Some(metadata) = checked_metadata(&path)? {
+        ensure!(metadata.is_file(), "Nur regulaere Projektdateien");
+        ensure!(metadata.len() <= 16 * 1024 * 1024, "Datei fuer diesen Editor zu gross");
+        let parent = path.parent().ok_or_else(|| anyhow!("Elternpfad fehlt"))?;
+        ensure!(parent.canonicalize()?.starts_with(root), "Projektpfad verlaesst Workspace");
+        let old = fs::read(&path)?;
+        ensure!(args["expectedHash"].as_str() == Some(digest(&old).as_str()),
+            "Konflikt: Datei seit Lesen geaendert");
+        if args["append"].as_bool() == Some(true) {
+            let mut appended = old.clone();
+            appended.extend_from_slice(&bytes);
+            bytes = appended;
+        }
+        Some(save_backup(root, &path, &old)?)
+    } else {
+        ensure!(args["expectedHash"].is_null(), "Neue Datei erwartet keinen Hash");
+        None
+    };
+
+    let temporary = path.with_file_name(format!(".adis-write-{}", Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let written = (|| -> Result<()> {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, &path)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written.with_context(|| format!("Datei {relative} konnte nicht geschrieben werden"))?;
+    Ok(json!({"path":relative,"sha256":digest(&bytes),"bytes":bytes.len(),"backup":backup}))
 }
 fn search_entry_allowed(root: &Path, entry: &walkdir::DirEntry) -> bool {
     if entry.depth() == 0 {
@@ -577,47 +666,7 @@ fn dispatch(s: &Shared, v: &Value) -> Result<Value> {
         }
         "file.write" => {
             let _lock = s.files_lock.lock().unwrap();
-            let p = safe_path(&root, text(a, "path")?, false)?;
-            let content = text(a, "content")?;
-            ensure!(
-                content.len() <= 1024 * 1024,
-                "Schreibabschnitt maximal 1 MiB"
-            );
-            let mut bytes = content.as_bytes().to_vec();
-            let backup = if p.exists() {
-                let old = fs::read(&p)?;
-                ensure!(
-                    old.len() <= 16 * 1024 * 1024,
-                    "Datei fuer diesen Editor zu gross"
-                );
-                ensure!(
-                    a["expectedHash"].as_str() == Some(digest(&old).as_str()),
-                    "Konflikt: Datei seit Lesen geaendert"
-                );
-                if a["append"].as_bool() == Some(true) {
-                    let mut b = old.clone();
-                    b.extend_from_slice(&bytes);
-                    bytes = b;
-                }
-                Some(save_backup(&root, &p, &old)?)
-            } else {
-                ensure!(
-                    a["expectedHash"].is_null(),
-                    "Neue Datei erwartet keinen Hash"
-                );
-                None
-            };
-            let tmp = p.with_file_name(format!(".adis-write-{}", Uuid::new_v4()));
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            fs::rename(&tmp, &p)?;
-            Ok(
-                json!({"path":text(a,"path")?,"sha256":digest(&bytes),"bytes":bytes.len(),"backup":backup}),
-            )
+            write_project_file(&root, a)
         }
         "file.delete" => {
             let _lock = s.files_lock.lock().unwrap();
@@ -975,7 +1024,7 @@ fn main() -> Result<()> {
             let id = request["id"].clone();
             let answer = match dispatch(&state, &request) {
                 Ok(v) => json!({"id":id,"ok":true,"result":v}),
-                Err(e) => json!({"id":id,"ok":false,"error":e.to_string()}),
+                Err(e) => json!({"id":id,"ok":false,"error":format!("{e:#}")}),
             };
             emit(&state, answer);
         });
@@ -1022,6 +1071,27 @@ mod tests {
                 .starts_with(&root)
         );
         fs::remove_dir(&p).unwrap();
+    }
+    #[test]
+    fn write_creates_nested_java_sources_and_preserves_revision_checks() {
+        let directory = std::env::temp_dir().join(format!("ADIS project {}", Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        let root = directory.canonicalize().unwrap();
+        let relative = "app/src/main/java/de/adis/Demo.java";
+        let first = write_project_file(&root, &json!({"path":relative,"content":"first"})).unwrap();
+        let path = root.join(relative);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+        assert!(write_project_file(&root, &json!({"path":relative,"content":"stale"})).is_err());
+        let second = write_project_file(&root, &json!({"path":relative,"content":"updated",
+            "expectedHash":first["sha256"]})).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "updated");
+        let backup = root.join(".adis-backups").join(second["backup"].as_str().unwrap());
+        assert_eq!(fs::read_to_string(backup).unwrap(), "first");
+        assert!(write_project_file(&root, &json!({"path":"blocked/.env/secret","content":"denied"})).is_err());
+        assert!(!root.join("blocked").exists());
+        assert!(write_project_file(&root, &json!({"path":"missing/x","content":"stale","expectedHash":first["sha256"]})).is_err());
+        assert!(!root.join("missing").exists());
+        fs::remove_dir_all(&directory).unwrap();
     }
     #[test]
     fn search_reads_only_scoped_nonsecret_open_handles() {

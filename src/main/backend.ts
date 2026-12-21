@@ -9,6 +9,7 @@ import { mkdir, rename, rm } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { normalizePin } from "../shared/protocol";
 export type BackendConfig = { url: string; token: string; pin: string };
 export async function discoverBackend(project: string): Promise<BackendConfig> {
@@ -91,8 +92,22 @@ export function backendIdleLimit(endpoint: string, streaming: boolean, audio: bo
   if (endpoint === "/health") return 8000;
   if (endpoint === "/models/info" || endpoint === "/files/upload" ||
       endpoint.startsWith("/generation/") || endpoint.endsWith("/result")) return 180_000;
-  if (endpoint.endsWith("/poll")) return 45_000;
+  if (endpoint.endsWith("/poll") || endpoint.includes("/responses/")) return 45_000;
   return 30_000;
+}
+
+export class BackendTransportError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message, { cause });
+    this.name = "BackendTransportError";
+  }
+}
+
+function transportError(error: Error): Error {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code && ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENETDOWN", "ENETUNREACH", "EHOSTUNREACH"].includes(code)
+    ? new BackendTransportError("Backend-Verbindung unterbrochen", error)
+    : error;
 }
 
 export class Backend {
@@ -175,7 +190,7 @@ export class Backend {
             if (!(res.headers["content-type"] || "").startsWith("audio/wav")) { req.destroy(new Error("Backend liefert keine WAV-Datei")); return; }
             res.on("data", (chunk: Buffer) => { size += chunk.length; if (size > 10 * 1024 * 1024) req.destroy(new Error("Sprachabschnitt zu groß")); else chunks.push(chunk); });
             res.on("end", () => { const wave = Buffer.concat(chunks); if (wave.toString("ascii", 0, 4) !== "RIFF" || wave.toString("ascii", 8, 12) !== "WAVE") reject(new Error("Ungültiges WAV-Audio")); else resolve(wave); });
-            res.on("error", reject); return;
+            res.on("error", (e) => reject(transportError(e))); return;
           }
           let pending = "";
           let total = 0;
@@ -221,15 +236,68 @@ export class Backend {
               reject(e);
             }
           });
-          res.on("error", reject);
+          res.on("error", (e) => reject(transportError(e)));
         },
       );
       req.setTimeout(backendIdleLimit(endpoint, !!onChunk, binary), () =>
-        req.destroy(new Error("Backend-Zeitlimit")),
+        req.destroy(new BackendTransportError(`Backend antwortet nicht (${endpoint.replace(/[a-f0-9-]{36}/g, "…")})`)),
       );
-      req.once("error", reject);
+      req.once("error", (e) => reject(transportError(e)));
       if (data) req.write(data);
       req.end();
     }).finally(() => agent?.destroy());
   }
+}
+
+/**
+ * The server can finish the original turn after a dropped stream.
+ * A recovery request can only read that turn, so local tools run at most once.
+ */
+export async function sendRecoverableTurn(
+  backend: Backend,
+  chat: string,
+  request: { requestId: string; [key: string]: unknown },
+  onChunk: (chunk: any) => void,
+  onRecovering: () => void,
+  signal: AbortSignal,
+) {
+  const messagePath = `/chats/${chat}/message`;
+  let originalError: unknown;
+  let finalSeen = false;
+  try {
+    const last = await backend.request("POST", messagePath, request, (chunk) => {
+      if (chunk.done || chunk.error) finalSeen = true;
+      onChunk(chunk);
+    }, signal);
+    if (finalSeen) return;
+    if (last?.resumeResponse !== true) throw new BackendTransportError("Antwortstrom vor dem Ergebnis beendet");
+  } catch (error) {
+    if (signal.aborted || !(error instanceof BackendTransportError)) throw error;
+    if (finalSeen) return;
+    originalError = error;
+  }
+  onRecovering();
+  const until = Date.now() + 1_200_000;
+  let failures = 0;
+  while (Date.now() < until) {
+    signal.throwIfAborted();
+    let response: any;
+    try {
+      response = await backend.request("GET", `/chats/${chat}/responses/${request.requestId}`, undefined, undefined, signal);
+      failures = 0;
+    } catch (error) {
+      if (signal.aborted || !(error instanceof BackendTransportError) || ++failures > 5)
+        throw originalError ?? error;
+      await delay(Math.min(8000, 1000 * 2 ** (failures - 1)), undefined, { signal });
+      continue;
+    }
+    if (response.state === "completed" && response.message) {
+      onChunk({ done: true, message: response.message });
+      return;
+    }
+    if (response.state !== "running")
+      throw new Error(response.error || "Das Backend konnte den Auftrag nicht bestätigen");
+    await delay(2500, undefined, { signal });
+  }
+  throw new Error("Der Auftrag wartet am Backend. Sein Ergebnis erscheint im Chat, sobald er fertig ist.");
 }

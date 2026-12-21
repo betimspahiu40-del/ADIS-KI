@@ -38,6 +38,7 @@ class AutomaticConnectionTest {
     private val saves = AtomicInteger()
     private val settingsReads = AtomicInteger()
     private var slowBackup = false
+    private var failedReads = 0
     private var grantUsed = false
     private var interruptSettings = false
     private val pairs = AtomicInteger()
@@ -46,7 +47,8 @@ class AutomaticConnectionTest {
     private val authErrors = AtomicInteger()
     private val backup = object : DeviceBackup {
         override suspend fun restore(): Connection? {
-            if (reads.incrementAndGet() == 1 && slowBackup) return null
+            val attempt = reads.incrementAndGet()
+            if (attempt <= failedReads || (attempt == 1 && slowBackup)) return null
             return RecoveryRecord.decode(saved.get())
         }
         override suspend fun save(connection: Connection): Boolean {
@@ -220,6 +222,27 @@ class AutomaticConnectionTest {
                 assertEquals(2, settingsReads.get())
                 assertEquals(2, saves.get())
                 assertEquals(1, pairs.get())
+            }
+        }
+    }
+
+    @Test fun foregroundRecoveryKeepsTryingAfterSeveralUnavailableReplies() {
+        withServer { connection ->
+            saved.set(RecoveryRecord.encode(connection))
+            failedReads = 4
+            withModel(null) { model ->
+                awaitState(model, "First restore lookup") { !model.state.loading && reads.get() == 1 }
+                for (attempt in 2..5) {
+                    instrumentation.runOnMainSync { model.networkPause(); model.networkResume() }
+                    awaitState(model, "Restore lookup $attempt") { reads.get() >= attempt }
+                }
+                try {
+                    awaitState(model, "Recovered without a provisioning APK") {
+                        model.state.connected && model.recoveryVerified
+                    }
+                    assertEquals(connection, Vault(app).load())
+                    assertEquals(0, pairs.get())
+                } finally { instrumentation.runOnMainSync { model.networkPause() } }
             }
         }
     }

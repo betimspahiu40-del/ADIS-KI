@@ -6,12 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:https";
 import { createServer as tcpServer } from "node:net";
-import { Backend, backendIdleLimit } from "../src/main/backend";
+import { Backend, backendIdleLimit, sendRecoverableTurn } from "../src/main/backend";
 
 let https: Server;
 let client: Backend;
 let root = "";
 let requests = 0;
+const recoveredCalls: string[] = [];
 const gitOpenSSL = join(process.env.ProgramFiles || "C:\\Program Files", "Git", "usr", "bin", "openssl.exe");
 const openssl = process.platform === "win32" && existsSync(gitOpenSSL) ? gitOpenSSL : "openssl";
 beforeAll(async () => {
@@ -27,6 +28,17 @@ beforeAll(async () => {
       res.writeHead(200, {"Content-Type":"application/x-ndjson"});
       res.write('{"phase":"started"}\n');
       setTimeout(() => res.end('{"phase":"complete"}\n'), 16_000);
+    } else if (req.url?.startsWith("/api/v1/chats/fixture/")) {
+      recoveredCalls.push(req.method + " " + req.url);
+      if (req.method === "POST") {
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(200, {"Content-Type": "application/x-ndjson"});
+          res.write('{"phase":"started"}\n', () => res.destroy());
+        });
+      } else {
+        res.end(JSON.stringify({state:"completed", message:{content:"Vorhandenes Ergebnis"}}));
+      }
     } else if (req.url?.endsWith("/files/check.zip")) res.end("checksum");
     else res.end(JSON.stringify({language: req.headers["accept-language"]}));
   });
@@ -73,3 +85,17 @@ it("aborts a stalled handshake without waiting for any HTTP response", async () 
     await expect(backend.request("POST","/slow",{},()=>{},AbortSignal.timeout(150))).rejects.toThrow();
   } finally { stalled.close(); }
 }, 3000);
+
+it("recovers a dropped response over TLS without sending the turn again", async () => {
+  const requestId = "ce6d91ce-32fd-41df-888f-7c038ede36e5";
+  const chunks: unknown[] = [];
+  let recoveries = 0;
+  await sendRecoverableTurn(client, "fixture", { requestId, content: "fixture" },
+    chunk => chunks.push(chunk), () => recoveries++, AbortSignal.timeout(6000));
+  expect(recoveries).toBe(1);
+  expect(recoveredCalls).toEqual([
+    "POST /api/v1/chats/fixture/message",
+    "GET /api/v1/chats/fixture/responses/" + requestId,
+  ]);
+  expect(chunks.at(-1)).toEqual({done:true,message:{content:"Vorhandenes Ergebnis"}});
+});

@@ -31,9 +31,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { chatPreferencePatch, chatPreferences } from "../shared/chatPreferences";
-import { Backend, discoverBackend, samePinnedLocalServer, type BackendConfig } from "./backend";
+import { Backend, discoverBackend, samePinnedLocalServer, sendRecoverableTurn, type BackendConfig } from "./backend";
 import { mobileEndpoints, pairingPayload } from "./backendPairing";
 import { GeneratedMediaCache } from "./generatedMedia";
+import { buildAndroidOnWindows, localAndroidBuildArgs } from "./android-local-build";
 import { buildArtifact, generationCommand, mediaType } from "../shared/generatedMedia";
 import { SpeechCapture } from "./speech";
 import { Runner } from "./runner";
@@ -615,11 +616,22 @@ async function handleCommand(command: any) {
       const entries = z.array(z.object({ path: z.string(), content: z.string(), expectedHash: z.string().nullable().optional(), append: z.boolean().optional() }).strict()).min(1).max(8).parse(request.arguments?.files);
       const files = [];
       for (const entry of entries) {
+        signal.throwIfAborted();
         const item = await localTool({ tool: "file.write", args: entry }, true, agentWorkspace);
         files.push({ path: entry.path, ...item });
         if (!item.ok) break;
       }
-      result = { ok: files.length === entries.length && files.every(f => f.ok), result: { files, atomic: false } };
+      const failed = files.find(item => !item.ok);
+      result = { ok: !failed && files.length === entries.length, result: { files, atomic: false },
+        ...(failed ? { error: `${failed.path}: ${failed.error || "Datei konnte nicht geschrieben werden"}` } : {}) };
+    } else if (request.action === "android.localBuild") {
+      const project = workspace(agentWorkspace);
+      const options = localAndroidBuildArgs.parse(request.arguments);
+      if (!(await executionApproval("Android-APK im Windows-Projekt erstellen", {
+        project: project.name, ...options,
+      }, agentWorkspace))) throw new Error("Vom Nutzer abgelehnt");
+      signal.throwIfAborted();
+      result = { ok: true, result: await buildAndroidOnWindows(project.path, options, signal) };
     } else if (request.action === "workspace.open") {
       const project = workspace(agentWorkspace);
       if (!(await executionApproval("Projektordner im Explorer öffnen", { path: project.path }, agentWorkspace)))
@@ -1578,7 +1590,7 @@ async function handle(method: string, a: any = {}, agentSignal?: AbortSignal) {
         );
       }
       if (!generation) await connectDesktop();
-      const requestId = generation ? randomUUID() : undefined;
+      const requestId = randomUUID();
       currentRequest = new AbortController();
       currentChat = chat;
       agentWorkspace = p?.id || "";
@@ -1596,9 +1608,9 @@ async function handle(method: string, a: any = {}, agentSignal?: AbortSignal) {
       );
       void (async () => {
         try {
-          await requireBackend().request(
-            "POST",
-            `/chats/${chat}/message`,
+          await sendRecoverableTurn(
+            requireBackend(),
+            chat,
             {
               content,
               model,
@@ -1635,6 +1647,7 @@ async function handle(method: string, a: any = {}, agentSignal?: AbortSignal) {
               attachments: imageNames,
             },
             (chunk) => emit({ type: "chat", chat, ...chunk }),
+            () => emit({ type: "notice", message: "Backend-Verbindung wird wiederhergestellt. Der laufende Auftrag wird abgefragt." }),
             signal,
           );
           await writeFile(

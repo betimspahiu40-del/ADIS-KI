@@ -1,4 +1,10 @@
-param([string[]]$BackendUrls = @(), [switch]$Remote, [switch]$Qa)
+param(
+    [string[]]$BackendUrls = @(),
+    [switch]$Remote,
+    [switch]$Qa,
+    [ValidateSet('Handyupdate','Standard')]
+    [string]$Variant = 'Handyupdate'
+)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Common.ps1')
 Protect-Data
@@ -54,16 +60,21 @@ if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'A
 Push-Location (Join-Path $ProjectRoot 'android-app')
 try {
     $qaProperty=if($Qa){'-PadisContextQa=true'}else{'-PadisContextQa=false'}
-    & '.\gradlew.bat' ':app:assembleDebug' ':app:lintDebug' $qaProperty ("-PadisPairingAssets=" + $privateAssets) '--no-daemon'
+    $packageProperty = '-PadisPersonalPackage=' + $Variant.ToLowerInvariant()
+    & '.\gradlew.bat' ':app:assembleDebug' ':app:lintDebug' $qaProperty $packageProperty ("-PadisPairingAssets=" + $privateAssets) '--no-daemon'
     if ($LASTEXITCODE -ne 0) { throw 'Android-Build fehlgeschlagen.' }
     $versionText=Get-Content -LiteralPath 'app\build.gradle.kts' -Raw
     $appVersion=[regex]::Match($versionText,'versionName\s*=\s*"([^"]+)"').Groups[1].Value
     if(-not $appVersion){throw 'App-Version fehlt.'}
-    $suffix=if($Qa){'-qa.apk'}else{'-personal.apk'}
+    $suffix=if($Qa){'-qa.apk'}elseif($Variant -eq 'Standard'){'-personal-standard.apk'}else{'-personal.apk'}
     $destination = Join-Path $ProjectRoot ('releases\ADIS-KI-' + $appVersion + $suffix)
     if($Qa){@{grantId=$grant.id;apk=$destination}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $DataRoot 'context-qa-build.json') -Encoding UTF8}
     Copy-Item -LiteralPath 'app\build\outputs\apk\debug\app-debug.apk' -Destination $destination -Force
     Write-Host ('Persoenliche APK: ' + $destination)
+    if(-not $Qa){
+        $packageId = if($Variant -eq 'Standard'){'de.adis.ai'}else{'de.adis.ai.debug.fix'}
+        Write-Host ('Android-Paket: ' + $packageId)
+    }
     Write-Host ('Erste Kopplung bis ' + $grant.expires + '; nur fuer eine Installation. Bestehende Verbindungsdaten bleiben erhalten.')
     Write-Host 'Diese APK privat halten. Der Backend-Haupttoken ist nicht enthalten.'
 } finally { Pop-Location; $env:ANDROID_HOME = $previousAndroidHome }
