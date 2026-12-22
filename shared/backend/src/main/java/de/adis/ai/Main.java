@@ -6,7 +6,7 @@ import java.security.SecureRandom;
 import java.util.*;
 
 public final class Main {
-    static final String VERSION="0.1.21";
+    static final String VERSION="0.1.25";
     public static void main(String[] args)throws Exception {
         Path data=Path.of(System.getenv().getOrDefault("ADIS_DATA",".data")).toAbsolutePath();Files.createDirectories(data);
         Path configFile=Path.of(System.getenv().getOrDefault("ADIS_CONFIG","config/server.json"));

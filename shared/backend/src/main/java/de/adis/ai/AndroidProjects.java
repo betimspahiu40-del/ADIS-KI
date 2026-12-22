@@ -415,6 +415,7 @@ final class AndroidProjects {
         }
         AndroidUiChecks.rejectBlockingCallbacks(sources);
         if(!nativePackage.isBlank()){
+            for(var unit:sources)AndroidUiChecks.checkViewHierarchy(unit);
             AndroidUiChecks.requireLayouts(sources,nativePackage,layouts);
             AndroidNativeResources.checkImports(sources);
         }

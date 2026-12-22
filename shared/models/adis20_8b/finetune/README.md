@@ -57,7 +57,21 @@ separate Modelle; diese Routine verwendet weder `ollama pull` noch `ollama creat
 
 ## Wöchentliche Modellwartung unter Windows
 
-Starte im ADIS-KI-Projektordner mit Python 3.11 und Pillow:
+Das lokal registrierte ADIS-Modell, sein Bildprojektor und die geprüfte
+Windows-Laufzeit müssen bereits installiert sein. Für den kleinen Trainingslauf
+genügen Python 3.11, NumPy, gguf und Pillow. Einmalig im ADIS-Projektordner
+ausführen, falls die Trainingsumgebung noch fehlt.
+
+```powershell
+py -3.11 -m venv .data/model-maintenance/trainer
+.\.data\model-maintenance\trainer\Scripts\python.exe -m pip install numpy "gguf==0.19.0" "Pillow>=10"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Model-Maintenance.ps1 -Mode InstallDesktop
+```
+
+Ein Doppelklick auf **ADIS KI - Modell optimieren.cmd** auf dem Desktop
+startet die Prüfung und das verfügbare Training. Währenddessen sollten keine
+Chat-Aufträge laufen. Die Prüfung benötigt mindestens 6 GiB freien
+Arbeitsspeicher. Alternativ lässt sich derselbe Vorgang im Terminal starten.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/windows/Model-Maintenance.ps1 -Mode RunNow
@@ -78,15 +92,29 @@ Aufgaben zu Text, Bildern und Werkzeugen. Ergebnisse stehen unter
 Trainingsdialoge, private Dateien und Zugangsdaten gelangen nicht in diese
 Läufe.
 
-Das 8B-Nachtraining braucht ein CUDA-Gerät mit mindestens 14 GiB freiem
-Grafikspeicher und die bereits lokal installierte Unsloth-Umgebung mit
-dem gepinnten Basis-Checkpoint. Verwende dafür `-PythonPath` mit der
-passenden lokalen `python.exe`. Sind die Voraussetzungen erfüllt, trainiert
-die Wartung neue Adaptergewichte aus dem aktuellen geprüften Adapter.
-Jeder Kandidat erhält einen Bericht zu Gewichtsänderungen, Trainingsschritten
-und separaten Prüffällen. Die installierte Version bleibt aktiv. Bei einer
-unveränderten Trainingsbasis und unveränderten Daten überspringt die Wartung
-einen bereits ausgewerteten Kandidaten.
+**Bei 6 GiB Grafikspeicher** verteilt die lokale Laufzeit die Auswertung
+auf Grafikkarte und Arbeitsspeicher. Die CPU trainiert einen kleinen
+LoRA-Adapter für die Werkzeugwahl an der Ausgabeschicht des Modells.
+Die Originaldatei bleibt unverändert. Jede Woche wechselt die Auswahl der
+Trainingsbeispiele. Ist die aktuelle Variante bereits freigegeben, läuft
+bei einem weiteren Start nur die Modellprüfung.
+
+Vor der Freigabe müssen die getrennten Testfälle, der Vergleich der tatsächlich
+gewählten Werkzeuge und alle sechs Funktionstests bestehen. Der Bericht
+liegt in `.data/model-maintenance/last-run.json`. Ein geprüfter Adapter
+erhält dort im selben Ordner den Verweis `active-tool-adapter.json`.
+Das Backend prüft beim Start des Modellprozesses, ob Modell und Adapter
+zusammenpassen. Es setzt die Anpassung ausschließlich bei der strukturierten
+Auswahl eines Werkzeugnamens ein. Antworten, Bilder, Argumente und Rechte
+bleiben davon unabhängig. Zum Zurücksetzen den Verweis umbenennen und nach
+Abschluss laufender Anfragen das Backend neu starten.
+
+**Für das größere 8B-Nachtraining** prüft die Wartung mindestens 14 GiB
+freien CUDA-Grafikspeicher sowie eine lokal installierte Unsloth-Umgebung
+mit dem vorgegebenen Basis-Checkpoint. Dafür dient `-PythonPath` mit der
+passenden lokalen `python.exe`. Dieser Weg erzeugt einen separaten
+Trainingskandidaten zur manuellen Abnahme. Die Wartung ändert keine
+Windows-Speichereinstellungen.
 
 Quellen: [Qwen3-VL-8B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct),
 [Unsloth Qwen3-VL](https://unsloth.ai/docs/models/tutorials/qwen3-how-to-run-and-fine-tune/qwen3-vl-how-to-run-and-fine-tune),

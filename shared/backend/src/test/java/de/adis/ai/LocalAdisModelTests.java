@@ -10,8 +10,51 @@ final class LocalAdisModelTests {
     public static void main(String[] args)throws Exception{int count=run(java.nio.file.Files.createTempDirectory("adis-native-transport-"));System.out.println("Native transport checks: "+count);}
     static String event(Object delta,Object finish){return "data: "+Json.write(Json.obj("choices",List.of(Json.obj("delta",delta,"finish_reason",finish))))+"\n\n";}
     static List<Map<String,Object>> read(String text)throws Exception{var chunks=new ArrayList<Map<String,Object>>();LocalAdisModel.readSse(new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)),chunks::add,new AtomicBoolean());return chunks;}
+    static void toolAdapter(Path project)throws Exception {
+        var root=project.resolve(".data/model-maintenance");
+        var run="20261222-000000-12ab34cd";
+        var adapter=java.nio.file.Files.createDirectories(root.resolve(run)).resolve("tool-adapter.gguf");
+        var receipt=root.resolve("active-tool-adapter.json");
+        var modelHash="d".repeat(64);
+        java.nio.file.Files.writeString(adapter,"GGUF-test");
+        String hash=HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(java.nio.file.Files.readAllBytes(adapter)));
+        var record=Json.obj("approved",true,"run",run,"training","adapter-approved","recipe","adis-tool-projection-v1",
+                "modelSha256",modelHash,"testCases",34,"candidateSmokeTests",6,"optimizerSteps",120,
+                "decodedBefore",33,"decodedAfter",34,"trainedTensor","output.weight","heldOutPassed",true,"adapterSha256",hash);
+        CoreTests.check(LocalAdisModel.approvedAdapter(project,modelHash).isEmpty(),"no optional adapter without approval");
+        java.nio.file.Files.writeString(receipt,Json.write(record));
+        CoreTests.check(LocalAdisModel.approvedAdapter(project,modelHash).orElseThrow().equals(adapter),"approved adapter belongs to this exact base");
+        CoreTests.check(LocalAdisModel.approvedAdapter(project,"e".repeat(64)).isEmpty(),"stale adapter cannot load with a different model");
+        for(var value:Json.obj("run","../other","approved",false,"heldOutPassed",false,"decodedAfter",32,
+                "candidateSmokeTests",5,"recipe","unknown","optimizerSteps",0).entrySet()){
+            var changed=new LinkedHashMap<>(record);
+            changed.put(value.getKey(),value.getValue());
+            java.nio.file.Files.writeString(receipt,Json.write(changed));
+            CoreTests.check(LocalAdisModel.approvedAdapter(project,modelHash).isEmpty(),"reject invalid adapter "+value.getKey());
+        }
+        java.nio.file.Files.writeString(receipt,Json.write(record));
+        java.nio.file.Files.writeString(adapter,"GGUF-changed");
+        CoreTests.check(LocalAdisModel.approvedAdapter(project,modelHash).isEmpty(),"changed adapter is ignored");
+        java.nio.file.Files.writeString(receipt,"{");
+        CoreTests.check(LocalAdisModel.approvedAdapter(project,modelHash).isEmpty(),"damaged receipt never blocks model loading");
+        var names=List.of("desktop_write_files","desktop_read_file","desktop_build_apk");
+        var schema=Json.obj("properties",Json.obj("name",Json.obj("enum",names)));
+        CoreTests.check(LocalAdisModel.selectsTool(Json.obj("format",schema)),"tool-selection step uses the matching adapter");
+        CoreTests.check(!LocalAdisModel.selectsTool(Json.obj("tools",names))
+                && !LocalAdisModel.selectsTool(Json.obj("format",NativeAppSource.schema()))
+                && !LocalAdisModel.selectsTool(Json.obj("format",Json.obj("properties",Json.obj("name",Json.obj("enum",List.of("red","green")))))),
+                "ordinary chat, application code and unrelated schemas remain unchanged");
+    }
     static int run(Path root)throws Exception {
         int initial=CoreTests.checks;
+        var env=new HashMap<>(Map.of("llama_arg_host","untrusted","LLAMA_API_KEY_FILE","inherited",
+                "LLAMA_API_KEY","stale","PATH","kept"));
+        String firstKey=LocalAdisModel.prepareRuntimeEnvironment(env);
+        CoreTests.check(firstKey.matches("[a-f0-9]{64}") && env.equals(Map.of("LLAMA_API_KEY",firstKey,"PATH","kept")),
+                "local model credentials are isolated from inherited launch options");
+        CoreTests.check(!firstKey.equals(LocalAdisModel.prepareRuntimeEnvironment(env)),"session key rotates at restart");
+        toolAdapter(root.resolve("tool-adapter-test"));
         CoreTests.check(new LocalAdisModel(root).tag().isEmpty(),"untrained or missing ADIS artifacts never appear as an installed model");
         CoreTests.rejects(()->new LocalAdisModel(root).info(),"missing native model cannot return fabricated model info");
         CoreTests.check(LocalAdisModel.gpuFitTarget(Json.obj("gpuFitTargetMiB",512))==512,"local ADIS accepts the tested GPU reserve");

@@ -6,6 +6,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class ChatAgentTests {
     public static void main(String[] args) throws Exception {
+        var updates = new java.util.ArrayList<Map<String,Object>>();
+        var receipts = new java.util.ArrayList<Object>();
+        try(var advisors = new ChatAgents((task, cancelled) -> "Prüfliste bereit.", new AtomicBoolean())) {
+            UltraPlanning.prepare(advisors, "Lies die neue Notiz", true, new java.util.ArrayList<>(),
+                    Json.obj("reasoningLevel","ultra"), false, updates::add, new AtomicBoolean(),receipts);
+        }
+        var start=Json.map(updates.get(0).get("workStep"));
+        var last=Json.map(updates.get(updates.size()-1).get("workStep"));
+        equals("requested",start.get("phase"));
+        java.time.Instant.parse(Json.str(start,"started",""));
+        equals("finished",last.get("phase"));
+        equals(start.get("id"),last.get("id"));
+        equals(1,receipts.size());
         var calls = new AtomicInteger();
         try(var agents = new ChatAgents((task, cancelled) -> {
             if(calls.getAndIncrement()==0) throw new IllegalStateException("fixture");

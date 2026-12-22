@@ -22,6 +22,8 @@ public final class CoreTests {
         Path root=Files.createTempDirectory("adis-tests-");System.out.println("FIXTURE_DATA="+root);
         json();storage(root);fileTests(root);mcp();outlook();sandbox(root);sandboxExports(root);api(root);FeatureTests.run(root);VoiceWebTests.run(root);DesktopUpgradeTests.run(root);ContextWindowTests.run(root);SpeedProfileTests.run(root);BuildRepairTests.run(root);ResponseRecoveryTests.run(root);AndroidProjectTests.run(root);
         checks+=GpuFallbackTests.run(root);checks+=MediaGenerationTests.run(root);MediaApiTests.run(root);MediaPreferencesTests.run(root);LocalAdisModelTests.run(root);PhoneConnectTests.run(root);DesktopIntentTests.run();
+        NativeAppTests.main(new String[0]);
+        ChatAgentTests.main(new String[0]);
         System.out.println("RESULT: "+checks+" checks passed; real Ollama/Windows/Android device tests not run.");
     }
     static void json()throws Exception{

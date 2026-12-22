@@ -17,11 +17,15 @@ final class LocalAdisModel {
     static final int CONTEXT=16384;
     private static final Map<Path,LocalAdisModel> PROVIDERS=new java.util.concurrent.ConcurrentHashMap<>();
     private final Path project;
-    private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    private final HttpClient http=HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY)
+            .connectTimeout(Duration.ofSeconds(3)).build();
     private final URI endpoint=URI.create("http://127.0.0.1:11435");
+    private volatile String runtimeKey;
     private Process process;
     private boolean tunedGpuFit;
     private boolean standardGpuFit;
+    private volatile boolean toolAdapterLoaded;
+    private boolean adapterUnavailable;
     private Map<String,Object> verified;
     private String verifiedStamp="";
 
@@ -37,7 +41,7 @@ final class LocalAdisModel {
         }
     }
 
-    private static String sha(Path path)throws Exception {
+    private static String sha(Path path)throws IOException,java.security.NoSuchAlgorithmException {
         var digest=MessageDigest.getInstance("SHA-256");
         try(var in=Files.newInputStream(path)){byte[] block=new byte[4*1024*1024];int count;while((count=in.read(block))!=-1)digest.update(block,0,count);}
         return HexFormat.of().formatHex(digest.digest());
@@ -47,6 +51,51 @@ final class LocalAdisModel {
         if(supplied.isAbsolute()||!path.startsWith(parent)||path.equals(parent)||!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))throw new IOException("ADIS-Modellartefakt fehlt oder liegt außerhalb des Modellordners");
         for(Path current=path;!current.equals(parent);current=current.getParent())if(Files.isSymbolicLink(current))throw new IOException("Modellartefakte dürfen keine Verknüpfungen sein");
         return path;
+    }
+    // An optional, locally trained tool adapter must never prevent the verified
+    // base model from working. Neither a request nor a prompt can supply a path.
+    static Optional<Path> approvedAdapter(Path project,String modelHash) {
+        try {
+            if (project==null || !modelHash.matches("(?i)[0-9a-f]{64}")) return Optional.empty();
+            Path root=project.toAbsolutePath().normalize();
+            String folder=".data/model-maintenance/";
+            Path receipt=child(root,folder+"active-tool-adapter.json");
+            if (Files.size(receipt)>16384) return Optional.empty();
+            var record=Json.map(Json.read(Files.readString(receipt)));
+            String run=Json.str(record,"run","");
+            int count=Json.integer(record,"testCases",0);
+            int correct=Json.integer(record,"decodedAfter",-1);
+            int before=Json.integer(record,"decodedBefore",-1);
+            if (!run.matches("[0-9]{8}-[0-9]{6}-[a-f0-9]{8}") || !Boolean.TRUE.equals(record.get("approved"))
+                    || !"adapter-approved".equals(record.get("training")) || !"adis-tool-projection-v1".equals(record.get("recipe"))
+                    || !"output.weight".equals(record.get("trainedTensor"))
+                    || !Boolean.TRUE.equals(record.get("heldOutPassed"))
+                    || !modelHash.equalsIgnoreCase(Json.str(record,"modelSha256",""))
+                    || Json.integer(record,"candidateSmokeTests",0)!=6 || Json.integer(record,"optimizerSteps",0)<1
+                    || count<34 || before<0 || correct<before || correct>count || correct<count*0.9) return Optional.empty();
+            Path adapter=child(root,folder+run+"/tool-adapter.gguf");
+            if (Files.size(adapter)>32*1024*1024 || Files.size(adapter)<4 ||
+                    !sha(adapter).equals(Json.str(record,"adapterSha256",""))) return Optional.empty();
+            try(var in=Files.newInputStream(adapter)) {
+                if (!Arrays.equals(in.readNBytes(4),new byte[]{'G','G','U','F'})) return Optional.empty();
+            }
+            return Optional.of(adapter);
+        } catch (IOException|java.security.NoSuchAlgorithmException|RuntimeException invalid) {
+            return Optional.empty();
+        }
+    }
+
+    // Apply the additional weights only to the constrained tool-name decision.
+    // Argument generation, text answers, images and tool permissions are untouched.
+    static boolean selectsTool(Map<String,Object> request) {
+        if (!(request.get("format") instanceof Map<?,?> raw)) return false;
+        var format=Json.map(raw);
+        if (!(format.get("properties") instanceof Map<?,?> props)
+                || !(props.get("name") instanceof Map<?,?> field)
+                || !(field.get("enum") instanceof List<?> names)) return false;
+        return names.size()>=2 && names.stream().anyMatch(value->value instanceof String s &&
+                (s.startsWith("desktop_") || s.startsWith("android_project_") || s.startsWith("computer_")
+                || Set.of("spawn_agent","wait_agent","resume_agent","close_agent","list_agents").contains(s)));
     }
     synchronized Map<String,Object> artifacts()throws Exception {
         if(project==null)throw new IOException("Kein lokales ADIS-Modell konfiguriert");
@@ -83,6 +132,7 @@ final class LocalAdisModel {
     synchronized void ensureStarted(AtomicBoolean cancelled)throws Exception {
         var r=artifacts();
         if(cancelled.get())throw new java.util.concurrent.CancellationException();
+        if(process!=null&&!process.isAlive()&&toolAdapterLoaded)adapterUnavailable=true;
         if(process!=null&&!process.isAlive()&&tunedGpuFit)standardGpuFit=true;
         Path log=project.resolve(".data/local-adis-runtime.log");
         int fitTarget=standardGpuFit?0:gpuFitTarget(r);
@@ -90,8 +140,9 @@ final class LocalAdisModel {
             if(process==null||!process.isAlive())startRuntime(r,log,fitTarget);
             awaitRuntime(cancelled);
         } catch(IOException failure) {
-            if(!tunedGpuFit)throw failure;
+            if(!tunedGpuFit&&!toolAdapterLoaded)throw failure;
             if(cancelled.get())throw new java.util.concurrent.CancellationException();
+            if(toolAdapterLoaded)adapterUnavailable=true;
             standardGpuFit=true;
             if(process!=null&&process.isAlive()){
                 process.destroy();
@@ -100,7 +151,7 @@ final class LocalAdisModel {
                     if(!process.waitFor(3,java.util.concurrent.TimeUnit.SECONDS))throw failure;
                 }
             }
-            Files.writeString(log,"ADIS: GPU-Einstellung konnte nicht starten. Starte mit Standardreserve.\n",
+            Files.writeString(log,"ADIS: Starte ohne optionale Anpassungen mit Standardreserve.\n",
                     StandardOpenOption.CREATE,StandardOpenOption.APPEND);
             startRuntime(r,log,0);
             awaitRuntime(cancelled);
@@ -119,6 +170,22 @@ final class LocalAdisModel {
                 "--cache-type-v","q8_0","--ubatch-size","256","--batch-size","1024"));
         return options;
     }
+    // Only the owning backend receives the per-process credential. Never put it in
+    // command-line arguments, model metadata, client packages or preferences.
+    static String prepareRuntimeEnvironment(Map<String,String> environment) {
+        environment.keySet().removeIf(key -> {
+            String name=key.toUpperCase(Locale.ROOT);
+            return name.startsWith("LLAMA_ARG_") || name.startsWith("LLAMA_API_KEY");
+        });
+        byte[] key=new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        String value=HexFormat.of().formatHex(key);
+        environment.put("LLAMA_API_KEY",value);
+        return value;
+    }
+    private HttpRequest.Builder runtimeRequest(String path) {
+        return HttpRequest.newBuilder(endpoint.resolve(path)).header("Authorization","Bearer "+runtimeKey);
+    }
     private void startRuntime(Map<String,Object> model,Path log,int fitTarget)throws IOException {
         try(var socket=new Socket()){
             socket.connect(new InetSocketAddress("127.0.0.1",11435),200);
@@ -131,8 +198,17 @@ final class LocalAdisModel {
                 "--no-mmproj-offload","--image-min-tokens","1024","--image-max-tokens","1024","--jinja","--sleep-idle-seconds","60"));
         tunedGpuFit=fitTarget>0;
         args.addAll(gpuOptions(fitTarget));
-        process=new ProcessBuilder(args).redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).start();
+        var adapter=adapterUnavailable?Optional.<Path>empty():approvedAdapter(project,Json.str(model,"modelSha256",""));
+        toolAdapterLoaded=adapter.isPresent();
+        if(toolAdapterLoaded) {
+            args.addAll(List.of("--lora",adapter.get().toString(),"--lora-init-without-apply"));
+            Files.writeString(log,"ADIS: Geprüfter Adapter für die Werkzeugwahl wird geladen.\n",
+                    StandardOpenOption.CREATE,StandardOpenOption.APPEND);
+        }
+        var builder=new ProcessBuilder(args).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
+        runtimeKey=prepareRuntimeEnvironment(builder.environment());
+        process=builder.start();
         Process owned=process;
         Runtime.getRuntime().addShutdownHook(new Thread(owned::destroy,"adis-native-shutdown"));
     }
@@ -141,7 +217,7 @@ final class LocalAdisModel {
         while(System.nanoTime()<deadline){
             if(cancelled.get())throw new java.util.concurrent.CancellationException();
             if(!process.isAlive())throw new IOException("Native ADIS-Laufzeit beendet; lokales Laufzeitprotokoll prüfen");
-            try{var response=http.send(HttpRequest.newBuilder(endpoint.resolve("/health")).timeout(Duration.ofSeconds(3)).GET().build(),HttpResponse.BodyHandlers.discarding());if(response.statusCode()==200)return;}catch(IOException waiting){}
+            try{var response=http.send(runtimeRequest("/health").timeout(Duration.ofSeconds(3)).GET().build(),HttpResponse.BodyHandlers.discarding());if(response.statusCode()==200)return;}catch(IOException waiting){}
             Thread.sleep(250);
         }
         throw new IOException("Native ADIS-Laufzeit wurde nicht rechtzeitig bereit");
@@ -171,8 +247,10 @@ final class LocalAdisModel {
         var body=Json.obj("model",ID,"messages",messages(Json.list(source.get("messages"))),"stream",true,"stream_options",Json.obj("include_usage",true),"temperature",options.getOrDefault("temperature",0.7));
         int predict=Json.integer(options,"num_predict",-1);if(predict>0)body.put("max_tokens",predict);
         if(source.containsKey("tools"))body.put("tools",source.get("tools"));
+        if(toolAdapterLoaded && selectsTool(source))
+            body.put("lora",List.of(Json.obj("id",0,"scale",1.0)));
         if(source.get("format") instanceof Map<?,?>)body.put("response_format",Json.obj("type","json_schema","json_schema",Json.obj("name","adis_response","schema",source.get("format"))));
-        var request=HttpRequest.newBuilder(endpoint.resolve("/v1/chat/completions")).timeout(Duration.ofMinutes(30)).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(Json.write(body))).build();
+        var request=runtimeRequest("/v1/chat/completions").timeout(Duration.ofMinutes(30)).header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(Json.write(body))).build();
         var response=http.send(request,HttpResponse.BodyHandlers.ofInputStream());
         try(var input=response.body()){
             if(response.statusCode()/100!=2)throw ContextWindow.providerError("Native ADIS HTTP "+response.statusCode()+": ",new String(input.readNBytes(1500),StandardCharsets.UTF_8));

@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import socket
@@ -64,7 +65,7 @@ def artifacts(active):
 
 
 @contextmanager
-def local_evaluator(files, log):
+def local_evaluator(files, log, *, embeddings=False, adapter=None):
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
@@ -75,11 +76,17 @@ def local_evaluator(files, log):
     runtime_env = {key: value for key, value in os.environ.items()
                    if not key.upper().startswith(("LLAMA_ARG_", "LLAMA_API_KEY"))}
     runtime_env["LLAMA_API_KEY"] = api_key
-    command = [str(server), "--model", str(model), "--mmproj", str(projector),
+    command = [str(server), "--model", str(model),
                "--alias", MODEL, "--host", "127.0.0.1", "--port", str(port),
                "--ctx-size", "4096", "--fit-ctx", "4096", "--parallel", "1",
-               "--gpu-layers", "auto", "--fit-target", "1024", "--no-mmproj-offload",
-               "--image-min-tokens", "1024", "--image-max-tokens", "1024", "--jinja"]
+               "--gpu-layers", "auto", "--fit-target", "1024", "--jinja"]
+    if embeddings:
+        command.extend(["--embeddings", "--pooling", "none", "--batch-size", "512", "--ubatch-size", "512"])
+    else:
+        command.extend(["--mmproj", str(projector), "--no-mmproj-offload",
+                        "--image-min-tokens", "1024", "--image-max-tokens", "1024"])
+    if adapter:
+        command.extend(["--lora", str(adapter)])
     with log.open("wb") as stream:
         process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT, env=runtime_env,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -94,7 +101,7 @@ def local_evaluator(files, log):
                     if names != {MODEL}:
                         raise RuntimeError("The local evaluator did not load the ADIS model")
                     break
-                except URLError:
+                except (URLError, TimeoutError, ConnectionError):
                     time.sleep(1)
             else:
                 raise TimeoutError("The isolated ADIS runtime did not start in time")
@@ -166,6 +173,97 @@ def train_candidate(run, adapter, manifest, gpu):
     return result
 
 
+def progress(message):
+    print("ADIS> " + message, flush=True)
+
+
+def current_week(now=None):
+    # Saturday is the start of the maintenance week. The same input on the
+    # same computer in the same week should not trigger another fitting run.
+    date = (now or datetime.now(timezone.utc)).date()
+    return max(0, (date - datetime(2026, 12, 19).date()).days // 7)
+
+
+def current_adapter(directory, model_hash):
+    index = directory / "active-tool-adapter.json"
+    if not index.is_file() or index.is_symlink():
+        return None
+    try:
+        info = read(index)
+        if (info["modelSha256"] != model_hash or info.get("approved") is not True
+                or info.get("training") != "adapter-approved" or info.get("heldOutPassed") is not True
+                or info["candidateSmokeTests"] != 6 or info["optimizerSteps"] < 1
+                or info["recipe"] != "adis-tool-projection-v1" or info["trainedTensor"] != "output.weight"
+                or info["testCases"] < 34 or not 0 <= info["decodedBefore"] <= info["decodedAfter"] <= info["testCases"]
+                or info["decodedAfter"] < 0.9 * info["testCases"]
+                or not 0 <= info["baselineCorrect"] <= info["candidateCorrect"] <= info["testCases"]
+                or not isinstance(info["candidateEvaluationLoss"], (float, int))
+                or not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{8}", info["run"])):
+            return None
+        path = directory / info["run"] / "tool-adapter.gguf"
+        if (path.is_symlink() or path.parent.is_symlink() or path.resolve().parent.parent != directory.resolve()
+                or not path.is_file() or path.stat().st_size > 32 * 1024**2
+                or digest(path) != info["adapterSha256"]):
+            return None
+        return info
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
+def no_regression(before, after):
+    return bool(before) and len(before) == len(after) and all(
+        old["expected"] == new["expected"] and (new["passed"] or not old["passed"])
+        for old, new in zip(before, after))
+
+
+def small_candidate(run, files, model_hash):
+    import light_training as light
+    week = current_week()
+    revision = light.signature(model_hash, week)
+    index = run.parent / "active-tool-adapter.json"
+    previous = current_adapter(run.parent, model_hash)
+    if previous and previous.get("curriculum") == revision and previous.get("week") == week:
+        return {"training": "candidate-already-evaluated", "previousCandidate": previous["run"],
+                "testCases": previous["testCases"], "candidateCorrect": previous["candidateCorrect"],
+                "baselineCorrect": previous["baselineCorrect"], "toolAdapterApproved": True}
+    progress("Speichersparendes Training mit Arbeitsspeicher und lokaler Grafikkarte.")
+    features = light.extract(files, run.parent, model_hash, local_evaluator, progress, cycle=week)
+    adapter = run / "tool-adapter.gguf"
+    progress("Ich trainiere die Werkzeugwahl auf der CPU.")
+    results = light.optimize(files[1], features, adapter)
+    candidate_hash = digest(adapter)
+    results.update(training="candidate-quality-gate-failed", candidateAdapterSha256=candidate_hash,
+                   curriculum=revision, week=week, toolAdapterApproved=False)
+    if not results["heldOutPassed"]:
+        return results
+    progress("Ich teste den neuen Adapter mit dem echten Modell.")
+    with local_evaluator(files, run / "candidate.log", adapter=adapter) as (endpoint, key):
+        before = light.check_tools(endpoint, key, scale=0.0, progress=progress)
+        after = light.check_tools(endpoint, key, scale=1.0, progress=progress)
+        write(run / "tool-tests.json", {"base": before, "candidate": after})
+        results.update(decodedBefore=sum(r["passed"] for r in before),
+                       decodedAfter=sum(r["passed"] for r in after))
+        if (not no_regression(before, after) or len(before) != results["testCases"]
+                or results["decodedAfter"] < 0.9 * len(after)):
+            return results
+        if previous and (results["decodedAfter"] < previous["decodedAfter"] or
+                         results["candidateCorrect"] < previous["candidateCorrect"] or
+                         results["candidateEvaluationLoss"] >= previous["candidateEvaluationLoss"]):
+            results["training"] = "previous-adapter-retained"
+            return results
+        progress("Ich wiederhole die sechs Funktionstests mit dem Adapter.")
+        cases = verify(run / "candidate-check", endpoint=endpoint, api_key=key)
+    results["candidateSmokeTests"] = sum(row["passed"] for row in cases)
+    if len(cases) != 6 or results["candidateSmokeTests"] != 6 or digest(adapter) != candidate_hash:
+        return results
+    # The registered GGUF and its original adapter are never changed. Publish
+    # only a versioned, reversible reference after every check has passed.
+    results.update(training="adapter-approved", toolAdapterApproved=True)
+    write(index, {"run": run.name, "modelSha256": model_hash, "adapterSha256": candidate_hash,
+                  "approved": True, **results})
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True, type=Path)
@@ -182,7 +280,9 @@ def main():
     exit_code = 0
     try:
         capacity, gpu, total = training_capacity()
-        state.update(training=capacity, installedGpuMiB=total)
+        lightweight = all(importlib.util.find_spec(name) for name in ("numpy", "gguf", "PIL"))
+        state.update(training=capacity, installedGpuMiB=total,
+                     fullTraining=capacity, lightweightAvailable=lightweight)
         if args.check_prerequisites:
             state["evaluation"] = "prerequisites-only"
         else:
@@ -191,9 +291,9 @@ def main():
             with local_evaluator(files, run / "llama.log") as (endpoint, api_key):
                 evidence = verify(run / "current", endpoint=endpoint, api_key=api_key)
             passed = sum(case["passed"] for case in evidence)
-            state.update(evaluation="passed" if passed == len(evidence) else "failed",
+            state.update(evaluation="passed" if passed == len(evidence) == 6 else "failed",
                          passed=passed, cases=len(evidence))
-            if passed != len(evidence):
+            if state["evaluation"] != "passed":
                 state["training"] = "baseline-needs-review"
                 exit_code = 1
             elif capacity == "ready":
@@ -202,10 +302,17 @@ def main():
                 else:
                     write(report, state)
                     state.update(train_candidate(run, files[3], manifest, gpu))
-    except (OSError, RuntimeError, KeyError, ValueError, subprocess.SubprocessError) as error:
+            elif capacity in ("insufficient-vram", "training-runtime-missing", "cuda-unavailable") and lightweight:
+                if shutil.disk_usage(run).free < 256 * 1024**2:
+                    state["training"] = "insufficient-disk"
+                else:
+                    state["training"] = "fitting-output-adapter"
+                    write(report, state)
+                    state.update(small_candidate(run, files, model_hash))
+    except (OSError, RuntimeError, KeyError, TypeError, ImportError, ValueError, subprocess.SubprocessError) as error:
         if state["evaluation"] == "pending":
             state["evaluation"] = "failed"
-        elif state["training"] == "ready":
+        elif state["training"] in ("ready", "fitting-output-adapter"):
             state["training"] = "failed"
         state["error"] = str(error)[:450]
         exit_code = 1

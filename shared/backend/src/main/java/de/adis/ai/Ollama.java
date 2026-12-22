@@ -191,7 +191,7 @@ public final class Ollama {
             result.put("parserRecovery",true);return result;
         }
     }
-    private Map<String,Object> schemaReply(String model,List<Object> messages,Map<String,Object> settings,Map<String,Object> schema,java.util.concurrent.atomic.AtomicBoolean cancelled,Consumer<String> progress)throws Exception{
+    Map<String,Object> schemaReply(String model,List<Object> messages,Map<String,Object> settings,Map<String,Object> schema,java.util.concurrent.atomic.AtomicBoolean cancelled,Consumer<String> progress)throws Exception{
         var direct=new LinkedHashMap<>(settings);direct.put("desktopStructuredDirect",true);direct.put("desktopDirectOutput",true);
         var request=body(model,messages,direct);request.put("format",schema);Json.map(request.get("options")).put("temperature",0);
         var encoded=new StringBuilder();boolean[] finished={false};var metrics=Json.obj();

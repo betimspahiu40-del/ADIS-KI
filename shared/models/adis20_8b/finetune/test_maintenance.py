@@ -1,15 +1,85 @@
 from pathlib import Path
+from datetime import datetime, timezone
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from data import add_maintenance_examples
-from maintenance import read, train_candidate, training_capacity, write
+from maintenance import read, train_candidate, training_capacity, write, current_adapter, current_week, no_regression, small_candidate
 from train import digest, score
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_second_launch_keeps_same_weeks_approved_adapter(self):
+        from light_training import signature
+        with tempfile.TemporaryDirectory() as folder:
+            model_hash = "a" * 64
+            previous = dict(run="first", curriculum=signature(model_hash, 2), week=2,
+                            testCases=34, baselineCorrect=33, candidateCorrect=34)
+            with patch("maintenance.current_week", return_value=2), \
+                    patch("maintenance.current_adapter", return_value=previous), \
+                    patch("light_training.extract") as extractor:
+                status = small_candidate(Path(folder) / "second", [], model_hash)
+            self.assertEqual(status["training"], "candidate-already-evaluated")
+            self.assertEqual(status["previousCandidate"], "first")
+            extractor.assert_not_called()
+
+    def test_week_and_holdout_are_independent(self):
+        from tool_curriculum import rows
+        self.assertEqual(current_week(datetime(2026,12,22,tzinfo=timezone.utc)), 0)
+        self.assertEqual(current_week(datetime(2026,12,26,tzinfo=timezone.utc)), 1)
+        held = [r for r in rows() if r["split"] == "test"]
+        self.assertEqual(len(held), 34)
+        for i in range(8):
+            dataset = list(rows(i))
+            self.assertEqual(len(dataset), 136)
+            self.assertEqual(len(set(r["question"] for r in dataset)), len(dataset))
+            self.assertEqual([r for r in dataset if r["split"] == "test"], held)
+            self.assertTrue(all(r["name"] in r["options"] for r in dataset))
+        self.assertNotEqual(list(rows(0)), list(rows(1)))
+
+    def test_one_lost_prior_tool_case_prevents_approval_even_if_another_is_fixed(self):
+        good = {"expected":"read", "passed":True}
+        bad = {"expected":"read","passed":False}
+        self.assertTrue(no_regression([good,bad], [good,good]))
+        self.assertFalse(no_regression([good,bad], [bad,good]))
+        self.assertFalse(no_regression([good], []))
+        self.assertFalse(no_regression([], []))
+
+    def test_adapter_receipt_must_match_local_model_and_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            run = root / "20261222-000000-00aa00aa"
+            run.mkdir()
+            f = run / "tool-adapter.gguf"
+            f.write_bytes(b"GGUF fixture")
+            receipt = {"modelSha256":"a"*64,"adapterSha256":digest(f),"run":run.name,"approved":True,
+                       "candidateEvaluationLoss":0.2,"candidateCorrect":34,"baselineCorrect":33,
+                       "decodedBefore":33,"decodedAfter":34,"training":"adapter-approved","testCases":34,
+                       "candidateSmokeTests":6,"heldOutPassed":True, "optimizerSteps":120, "week":0,
+                       "recipe":"adis-tool-projection-v1","trainedTensor":"output.weight","curriculum":"b"*64}
+            index = root/"active-tool-adapter.json"
+            write(index,receipt)
+            self.assertEqual(current_adapter(root, "a"*64),receipt)
+            self.assertIsNone(current_adapter(root, "c"*64))
+            write(index,{**receipt, "run":"../broken"})
+            self.assertIsNone(current_adapter(root,"a"*64))
+            write(index,receipt)
+            f.write_bytes(b"GGUF changed")
+            self.assertIsNone(current_adapter(root,"a"*64))
+
+    def test_fitting_updates_selected_logits_without_reading_test_labels(self):
+        import numpy as np
+        from light_training import fit, task_scores
+        x = np.array([[1.,0.,1.],[0.,1.,1.],[1.,0.,1.2],[0.,1.,1.2]])
+        y = np.array([0,1,0,1])
+        before = np.zeros((4,2))
+        a,b = fit(x,before,y)
+        self.assertLess(task_scores(before + x @ a.T @ b.T,y)[1],task_scores(before,y)[1])
+        with self.assertRaises(ValueError):
+            fit(x * np.nan,before,y)
+
     def test_laptop_cannot_start_the_14_gib_recipe(self):
         response = subprocess.CompletedProcess("nvidia-smi", 0, stdout="0, 6141, 4790\n")
         with patch("maintenance.subprocess.run", return_value=response):

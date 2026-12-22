@@ -150,9 +150,19 @@ def verify(output, endpoint=ENDPOINT, api_key=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
+    parser.add_argument("--standalone", action="store_true",
+                        help="Test a separately started, unregistered local development server on port 11435")
     args = parser.parse_args()
     output = Path(args.output).resolve() / ("native-inference-" + uuid4().hex[:12])
-    if not all(row["passed"] for row in verify(output)):
+    if args.standalone:
+        rows = verify(output)
+    else:
+        from maintenance import ACTIVE, artifacts, local_evaluator
+        files, _, _ = artifacts(ACTIVE.resolve())
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with local_evaluator(files, output.with_suffix(".log")) as (endpoint, key):
+            rows = verify(output, endpoint=endpoint, api_key=key)
+    if len(rows) != 6 or not all(row["passed"] for row in rows):
         raise SystemExit("Native inference verification failed; do not activate the model")
 
 

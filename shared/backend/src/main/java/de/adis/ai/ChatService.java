@@ -193,6 +193,15 @@ public final class ChatService {
         if(computerTools && (uiVerification==null||!uiVerification.paint()))definitions.addAll(DesktopComputerTools.definitions());
         String localApkPath="";
         int localApkReminder=0;
+        var desktopApk=new DesktopApkProgress();
+        NativeAppTurn nativeApp=null;
+        if(LocalAdisModel.matches(model) && uiVerification==null && !mcpTask) {
+            if((localApk && desktopFileTask || freshAndroid && projectTask && projectIds.isEmpty())
+                    && NativeAppTurn.supports(request))
+                nativeApp=new NativeAppTurn(desktop,request,quotedAndroidName(request));
+            else if(projectTask && repairProjectId.isBlank() && !freshAndroid)
+                nativeApp=NativeAppTurn.replacement(request,currentProject);
+        }
         try(var subAgents=new ChatAgents(model,ollama,config,cancelled)){
         boolean explicitWorker=agentsEnabled&&requestLower.matches("(?s).*(sub.?agent|teilaufgaben|parallel.*prüf).*");
         if(explicitWorker||LocalAdisModel.matches(model)&&uiVerification==null&&!mcpTask)
@@ -216,7 +225,8 @@ public final class ChatService {
                             context.progress(generated[0]+count,events);
                             events.accept(Json.obj("activity","Ich bereite den Werkzeugaufruf vor · "+count+" Zeichen"));
                         });
-                        last=ollama.chat(model,messages,config,activeDefinitions,output,cancelled);
+                        last=nativeApp==null ? ollama.chat(model,messages,config,activeDefinitions,output,cancelled)
+                                : nativeApp.next(ollama,model,messages,config,output,cancelled);
                         break;
                     }catch(Exception error){
                         if(cancelled.get()||generated[0]!=0)throw error;
@@ -385,6 +395,7 @@ public final class ChatService {
                     }else if(name.equals("desktop_tool")&&desktop){
                         var scoped=DesktopBridge.scopeFileRequest(Json.map(function.get("arguments")),Json.str(config,"_desktopWorkspacePath",""));
                         var args=desktopFileTask?desktopRevisions.bind(scoped):scoped;
+                        if(localApk)args=desktopApk.resolve(args);
                         String action=Json.str(args,"action","");
                         if(uiVerification!=null&&uiVerification.paint()){
                             var input=new LinkedHashMap<>(Json.map(args.get("arguments")));
@@ -426,7 +437,10 @@ public final class ChatService {
                         if(!signature.isEmpty()&&signature.equals(failedScript))resultMap=Json.obj("ok",false,"output","Unverändertes fehlgeschlagenes Skript oder MCP-Argument wurde nicht blind wiederholt. Erst Ursache prüfen und eine echte Änderung oder andere Methode wählen.");
                         else if(uiVerification!=null&&!uiVerification.maySend(action,Json.map(args.get("arguments"))))
                             resultMap=Json.obj("ok",false,"output",uiVerification.failure());
+                        else if(localApk && desktopApk.blocked(args))
+                            resultMap=Json.obj("ok",false,"output","Unveränderter Build gestoppt. Erst die Quelle korrigieren. "+desktopApk.problem());
                         else resultMap=desktops.execute(desktopSession,owner,args,cancelled);
+                        if(localApk)desktopApk.observe(args,resultMap);
                         if(action.equals("android.localBuild")&&Json.bool(resultMap,"ok",false)){
                             var payload=DesktopIntent.payload(resultMap);
                             boolean verified=Json.bool(payload,"signatureVerified",false)
@@ -529,6 +543,17 @@ public final class ChatService {
                         }
                         if(name.equals("android_project_patch")||name.equals("android_project_write_batch"))
                             argsForExecution=Ollama.bindProjectArguments(name,Json.map(argsForExecution),projectRevisions);
+                        if(projectTask && nativeApp==null && LocalAdisModel.matches(model)
+                                && name.equals("android_project_write_batch") && requestLower.contains("apk")){
+                            for(Object file:Json.list(Json.map(argsForExecution).get("writes"))){
+                                var write=Json.map(file);
+                                String path=Json.str(write,"path","");
+                                String content=Json.str(write,"content","").strip();
+                                if(path.startsWith("src/") && path.endsWith("/MainActivity.java")
+                                        && content.endsWith("}") && "replace".equals(Json.str(write,"mode","replace")))
+                                    AndroidUiChecks.checkDraft(path,content);
+                            }
+                        }
                         var cached=projectTask&&name.startsWith("android_project_")?androidProgress.previous(name,function.get("arguments")):null;
                         if(projectTask&&name.equals("android_project_create")&&androidProgress.hasProject()){
                             androidProgress.repeated();
@@ -576,6 +601,7 @@ public final class ChatService {
                     androidProgress.record(name,function.get("arguments"),result);
                     events.accept(Json.obj("projectToolError",Json.obj("tool",name,"error",Json.map(result).get("error"))));
                 }
+                if(nativeApp!=null)nativeApp.observe(Json.map(result),desktopApk,!localApkPath.isBlank());
                 var finishedStep=shellStep!=null?shellStep:operation;
                 if(finishedStep!=null){
                     var receipt=result instanceof Map<?,?>?Json.map(result):Json.obj();
@@ -599,8 +625,21 @@ public final class ChatService {
                 var toolReply=Json.obj("role","tool","tool_name",resultName,"content",Json.write(result));
                 if(resultName.startsWith("android_project_"))projectRevisions.putAll(Ollama.projectReadHashes(List.of(toolReply)));
                 messages.add(toolReply);
+                if(localApk && desktopApk.stopped())break;
                 if(!deviceImage.isEmpty())screenshots.add(deviceImage);
                 if(verifyShell&&shellFailure.equals("Vom Nutzer abgelehnt")||uiVerification!=null&&(uiVerification.denied()||uiVerification.stalled()))break;
+            }
+            if(localApk && desktopApk.stopped() || nativeApp!=null && !nativeApp.failure().isEmpty()){
+                status="failed";
+                text.setLength(0);
+                String reason=nativeApp!=null && !nativeApp.failure().isEmpty()?nativeApp.failure():desktopApk.problem();
+                text.append("APK nicht erstellt. ").append(PhoneConnect.clip(reason,900));
+                if(!projectTask)events.accept(Json.obj("delta",text.toString()));
+                break;
+            }
+            if(nativeApp!=null && desktop && nativeApp.done() && !localApkPath.isBlank()){
+                append(text,events,"**"+nativeApp.title()+"**\n\nAPK auf dem Laptop gebaut und Signatur geprüft.\n\n`"+localApkPath+"`");
+                break;
             }
             if(uiVerification!=null&&(uiVerification.denied()||uiVerification.stalled())){
                 status="failed";text.setLength(0);text.append(uiVerification.failure());break;
